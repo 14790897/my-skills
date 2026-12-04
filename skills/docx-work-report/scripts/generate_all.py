@@ -113,16 +113,32 @@ def _set_font(run, name=FONT_TABLE, size=None, bold=None, color=None):
 
 
 def set_cell_shading(cell, color_hex):
+    """设置单元格底纹。按 schema 顺序插入：shd 须在 vAlign 之前、
+    tcW 之后，否则 Word 会静默忽略导致底纹不显示。"""
+    tcPr = cell._tc.get_or_add_tcPr()
+    for old in tcPr.findall(qn('w:shd')):
+        tcPr.remove(old)
     shading = OxmlElement('w:shd')
     shading.set(qn('w:fill'), color_hex)
     shading.set(qn('w:val'), 'clear')
-    cell._tc.get_or_add_tcPr().append(shading)
+    vAlign = tcPr.find(qn('w:vAlign'))
+    if vAlign is not None:
+        vAlign.addprevious(shading)
+    else:
+        tcPr.append(shading)
 
 
 def set_table_borders(table, color_hex=COLOR_BORDER, sz='6'):
-    """设置表格全部边框为单线，sz 单位为 1/8 pt（6 = 0.75pt）。"""
+    """设置表格全部边框为单线，sz 单位为 1/8 pt（6 = 0.75pt）。
+    按 schema 顺序插入：tblBorders 须在 tblLook 之前，否则 Word
+    会静默忽略导致边框不显示。"""
     tbl = table._tbl
-    tblPr = tbl.tblPr if tbl.tblPr is not None else OxmlElement('w:tblPr')
+    tblPr = tbl.tblPr
+    if tblPr is None:
+        tblPr = OxmlElement('w:tblPr')
+        tbl.insert(0, tblPr)
+    for old in tblPr.findall(qn('w:tblBorders')):
+        tblPr.remove(old)
     borders = OxmlElement('w:tblBorders')
     for name in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']:
         b = OxmlElement(f'w:{name}')
@@ -131,7 +147,11 @@ def set_table_borders(table, color_hex=COLOR_BORDER, sz='6'):
         b.set(qn('w:space'), '0')
         b.set(qn('w:color'), color_hex)
         borders.append(b)
-    tblPr.append(borders)
+    tblLook = tblPr.find(qn('w:tblLook'))
+    if tblLook is not None:
+        tblLook.addprevious(borders)
+    else:
+        tblPr.append(borders)
 
 
 def set_col_widths(table, widths_cm):
@@ -173,15 +193,17 @@ def add_table(doc, headers, rows, widths=None):
             for r in p.runs:
                 _set_font(r, size=9.5, bold=True, color=COLOR_TITLE)
         set_cell_shading(cell, COLOR_HEADER_FILL)
-    # 数据行
+    # 数据行（模板：全部列 #555555、9.0pt；偶数数据行 FBFDFF 交替底纹）
     for ri, row_data in enumerate(rows):
         for ci, text in enumerate(row_data):
             cell = table.rows[ri + 1].cells[ci]
             cell.text = str(text)
             for p in cell.paragraphs:
                 for r in p.runs:
-                    _set_font(r, size=9.5,
-                              color=COLOR_FIRST_COL if ci == 0 else None)
+                    _set_font(r, size=9.0, color=COLOR_FIRST_COL)
+        if ri % 2 == 1:
+            for ci in range(len(headers)):
+                set_cell_shading(table.rows[ri + 1].cells[ci], 'FBFDFF')
     if widths:
         set_col_widths(table, widths)
     doc.add_paragraph()
@@ -234,7 +256,8 @@ def add_para(doc, text, bold=False):
 
 
 def new_doc():
-    """新建文档：A4，边距 上1.6 / 下1.5 / 左右1.6 cm，正文宋体 10.5。"""
+    """新建文档：A4，边距 上1.6 / 下1.5 / 左右1.6 cm，正文宋体 10.5。
+    同步官方模板的 Heading 1/3 样式定义（即使当前不用，样式库保持一致）。"""
     doc = Document()
     s = doc.sections[0]
     s.page_width = Cm(21)
@@ -247,6 +270,13 @@ def new_doc():
     normal.font.name = FONT_BODY
     normal._element.get_or_add_rPr().rFonts.set(qn('w:eastAsia'), FONT_BODY)
     normal.font.size = Pt(10.5)
+    for name, size in (('Heading 1', 18), ('Heading 3', 12)):
+        st = doc.styles[name]
+        st.font.name = FONT_TABLE
+        st._element.get_or_add_rPr().rFonts.set(qn('w:eastAsia'), FONT_TABLE)
+        st.font.size = Pt(size)
+        st.font.bold = True
+        st.font.color.rgb = RGBColor.from_string(COLOR_TITLE)
     return doc
 
 
@@ -318,14 +348,16 @@ def create_daily_report(date_str, name, project, reviewer, status,
         add_table(doc, ['实验ID', '假设/问题', '配置或变更', '结果', '结论与下一步'],
                   experiments_rows, widths=[2.0, 5.0, 5.0, 3.5, 4.0])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['实验ID', '假设/问题', '配置或变更', '结果', '结论与下一步'],
+                  [['-', '-', '-', '-', '-']], widths=[2.0, 5.0, 5.0, 3.5, 4.0])
 
     add_heading(doc, '五、风险、问题与支持需求')
     if risks_rows and risks_rows[0][0] != '无':
         add_table(doc, ['问题/风险', '影响范围', '已尝试方案', '需要支持'],
                   risks_rows, widths=[5.0, 4.5, 5.0, 5.0])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['问题/风险', '影响范围', '已尝试方案', '需要支持'],
+                  [['-', '-', '-', '-']], widths=[5.0, 4.5, 5.0, 5.0])
 
     add_heading(doc, '六、明日计划')
     add_table(doc, ['优先级', '计划事项', '预期产出', '依赖/风险'],
@@ -380,28 +412,32 @@ def create_new_record(date_str, name, project, module,
         add_table(doc, ['知识点', '适用场景', '关键步骤/规则', '验证证据', '复用位置'],
                   knowledge_rows, widths=[4.0, 4.0, 5.2, 3.5, 3.5])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['知识点', '适用场景', '关键步骤/规则', '验证证据', '复用位置'],
+                  [['-', '-', '-', '-', '-']], widths=[4.0, 4.0, 5.2, 3.5, 3.5])
 
     add_heading(doc, '四、新问题/缺陷记录')
     if problems_rows:
         add_table(doc, ['问题描述', '复现条件', '严重程度', '临时处理', '负责人/截止时间'],
                   problems_rows, widths=[5.0, 5.0, 2.5, 4.0, 3.5])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['问题描述', '复现条件', '严重程度', '临时处理', '负责人/截止时间'],
+                  [['-', '-', '-', '-', '-']], widths=[5.0, 5.0, 2.5, 4.0, 3.5])
 
     add_heading(doc, '五、可复用资产登记')
     if assets_rows:
         add_table(doc, ['资产类型', '名称/链接', '用途', '维护人', '下一步'],
                   assets_rows, widths=[3.0, 5.5, 5.0, 3.0, 3.5])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['资产类型', '名称/链接', '用途', '维护人', '下一步'],
+                  [['-', '-', '-', '-', '-']], widths=[3.0, 5.5, 5.0, 3.0, 3.5])
 
     add_heading(doc, '六、是否同步到周报')
     if weekly_rows:
         add_table(doc, ['事项', '同步位置', '原因', '证据材料'],
                   weekly_rows, widths=[5.0, 4.0, 5.0, 5.0])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['事项', '同步位置', '原因', '证据材料'],
+                  [['-', '-', '-', '-']], widths=[5.0, 4.0, 5.0, 5.0])
 
     return save(doc, f'{name}-{date_str}-新增.docx')
 
@@ -521,7 +557,8 @@ def create_kanban(week_id, week_range, name, reviewer,
         add_table(doc, ['日期', '反馈对象', '反馈类型', '具体反馈', '行动项', '复查时间'],
                   feedback_rows, widths=[2.04, 2.31, 2.59, 5.09, 4.17, 2.31])
     else:
-        add_para(doc, '暂无数据')
+        add_table(doc, ['日期', '反馈对象', '反馈类型', '具体反馈', '行动项', '复查时间'],
+                  [['-', '-', '-', '-', '-', '-']], widths=[2.04, 2.31, 2.59, 5.09, 4.17, 2.31])
 
     add_heading(doc, '四、阶段评价表')
     add_table(doc, ['评价维度', '观察证据', '评分', '改进建议'],
