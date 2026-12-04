@@ -491,7 +491,8 @@ def create_weekly_report(week_id, week_range, name, reviewer, project, total_hou
         add_table(doc, ['能力维度', '本周动作', '指标或观察', '结论'],
                   capability_rows, widths=[4.0, 5.0, 5.0, 5.0])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['能力维度', '本周动作', '指标或观察', '结论'],
+                  [['-', '-', '-', '-']], widths=[4.0, 5.0, 5.0, 5.0])
 
     add_heading(doc, '五、问题、风险与决策需求')
     add_table(doc, ['问题/风险', '影响', '已采取动作', '需要团队决策/支持'],
@@ -502,7 +503,8 @@ def create_weekly_report(week_id, week_range, name, reviewer, project, total_hou
         add_table(doc, ['本周学到的关键点', '对应实践', '可复用沉淀'],
                   growth_rows, widths=[6.0, 6.0, 6.5])
     else:
-        add_para(doc, '无')
+        add_table(doc, ['本周学到的关键点', '对应实践', '可复用沉淀'],
+                  [['-', '-', '-']], widths=[6.0, 6.0, 6.5])
 
     add_heading(doc, '七、下周计划')
     add_table(doc, ['优先级', '计划事项', '预期产物', '验收标准', '依赖'],
