@@ -4,7 +4,7 @@
     "name": "14790897"
   },
   "metadata": {
-    "description": "个人 Claude Code 技能集合：工作汇报、嵌入式与开发测试、数据科学、基础设施、CNC 建模与 DFM 修复、技能管理、学术写作、游戏自动化、浏览器自动化、公司协作工作流",
+    "description": "个人 Claude Code 技能集合：工作汇报、嵌入式与开发测试、数据科学、基础设施、CNC 建模与 DFM 修复、技能管理、学术写作、游戏自动化、浏览器自动化、公司协作工作流、录屏剪辑",
     "version": "1.0.0"
   },
   "plugins": [
@@ -120,6 +120,16 @@
       "skills": [
         "./skills/wechat-smartsheet-task-entry",
         "./skills/miqroprobe-github-flow"
+      ]
+    },
+    {
+      "name": "video-editing",
+      "displayName": "录屏剪辑",
+      "description": "录屏 / 口播长视频的口播驱动剪辑流水线：Fun-ASR-Nano / Paraformer 转写与字幕校对门禁、口播最短剪辑与 50ms RMS 能量紧剪、Paraformer 字符时间重定时、帧精确分段渲染烧字幕、成片复听门禁（零白名单）、四比例封面与章节进度条。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/screen-recording-cut"
       ]
     }
   ]
