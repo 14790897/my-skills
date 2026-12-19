@@ -647,6 +647,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
   4. **Codex 自报「某字字形有误」不可信**：本次 16:9 / 4:3 / 9:16 它都说「黛」错了，实际 2× Lanczos 放大逐字核对全部正确。必须自己裁标题/副标题区放大验字，以肉眼为准。
   5. 模型输出是原生比例（如 1672×941、941×1672），交付前用 Lanczos 缩放到平台标准尺寸（1920×1080 / 1440×1080 / 1080×1920 / 1080×1440）。
   6. 验字发现错字时：先重跑生成（改 prompt 强调该字），仍错再退回「AI 背景 + HyperFrames 排字」。
+  7. **实物截图作参考（2026-12-19 用户规则，适用于所有 Codex / ChatGPT 生图）**：除「讲解书」类纯原理/概念讲解（没有对应实物）外，**一律要附上实物截图**；电子相关内容**必须**有实物截图。做法：先从源片/成片抽帧（`ffmpeg -ss T -i src -frames:v 1`）挑 2–3 张能展示实物全貌的帧、裁掉人手/腿脚/杂物，再 `codex exec --skip-git-repo-check -C covers -i ref1.jpg -i ref2.jpg -i ref3.jpg - < prompts/ref_prompt_<tag>.txt`（`-i` 要在 `-` 之前，prompt 走 stdin；串行）。prompt 写明 `the attached photos are real frames from this video … the source of truth for the still life`，列出必须保留的真实物件，并写 `Remove the person completely — no legs, no feet, no hands`。实测（DIY 告别片）：模型会把真实面包板/杜邦线/线圈炮/3D 打印机器人/键盘/电池组按实物重排并重打暖光；纯文字直出只会画出想象中的通用模块。16:9 / 4:3 若标题偏小，加「FILLING the left half … line 1 spanning about 85-90% of the left half」再出一版。
 
 ## 14. 动效增强版（AI 编导 + ASS 叠加）
 
