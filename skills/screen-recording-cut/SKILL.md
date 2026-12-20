@@ -42,11 +42,12 @@ ffmpeg -y -v error -i input.mp4 -vn -ac 1 -ar 16000 -c:a pcm_s16le asr/source_16
 python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt lecture.srt --device cuda:0 > asr/nano.log 2>&1
 ```
 
-## 开工前先问清三件事
+## 开工前先问清四件事
 
 1. **交付形态**：成片多长？字幕是烧进画面 + 单独 SRT，还是只要 SRT？
 2. **有没有要整段丢掉的**（失败重拍、调试、无关章节）——用户最清楚，别自己猜。
 3. **重拍的判据**：默认按「有没有真机展示」，不是「文字有没有被裁」。详见第 7 步。
+4. **章节标题与视频标题由用户拍板（2026-12-20 用户要求）**：分几章、每章标题，以及成片视频标题（= 封面主标题 = 成片名 = 会话标题的同一套文案），都由剪辑者先按内容拟好候选、列给用户选/改，**用户确认之前不烧章节条、不出封面、不定成片名**。不要自己拍板（红楼梦42-43 自己定了 6 章标题与「攒金庆寿，撮土为香／红楼梦42-43回」，被用户当场纠正）。细则见 §11、§15。
 
 ## 流程总览
 
@@ -59,13 +60,14 @@ python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt
 | 4 | 按口播生成剪辑表 | `segments.json` / `edited.srt` |
 | 4.5 | 词级完整性审计 → 补回（4.1） | `audit_words.json` / 加回区间 |
 | 4.6 | 二轮紧剪：50ms RMS 能量紧剪（4.2.2）→ 再剪 → FunASR 重识别 → 字幕重定时（4.2）；不跑独立 VAD | `segments.round3.json` / 重定时 SRT |
-| 5 | 帧精确分段渲染 + 烧字幕 | `xxx.mp4` |
-| 5.5 | **成片复听门禁（4.3，硬门槛，零白名单）**：成片音轨重跑 Fun-ASR-Nano → 对照字幕查缺失/时间轴 → PASS 才可交付 | `cut_nano.json` / `cut_timeline_check.txt` |
+| 4.8 | **问用户定标题**（§11 / §15）：章节标题（分几章 + 各章名整套方案）与视频标题（2–4 个候选）先拟给用户选，用户确认后才烧章节条 / 出封面 / 定成片名 | 用户确认的标题 |
+| 5 | 定稿字幕 `srt_lint.py`（0 error）+ 帧精确分段渲染 + 烧字幕（**先做 4.3.1 门禁预演**：最终音频链只处理音频 → Nano → 字幕定稿，再一次性烧录） | `xxx.mp4` |
+| 5.5 | **成片复听门禁（4.3，硬门槛，零白名单）**：成片音轨重跑 Fun-ASR-Nano → 对照字幕查缺失/时间轴 → PASS 才可交付；烧后 16k wav md5 与 4.3.1 预演一致可复用同一份 Nano JSON；insert 字按 4.3.2 裁决 | `cut_nano.json` / `cut_timeline_check.txt` |
 | 6 | 质检：ASS 时间校验 + 抽帧（6.1–6.3） | 验收过的成片 |
 | 7 | 真机展示审计 → 补拍清单 | `重拍清单.md` |
 | 8 | 动效增强版（按需）：AI 编导出方案 → ASS 叠加 → 抽帧验收 | `effects.ass` / 动效版 |
 | 9 | 交付封面（§13）：16:9 / 4:3 / 9:16（抖音主页另加 3:4），ChatGPT 直出或 HyperFrames | 四张封面 |
-| 10 | 交付后自动更新标题（§15）：会话标题 / 成片名 / 封面主标题同一套文案 | 定稿标题 |
+| 10 | 用户确认标题后自动同步（§15）：会话标题 / 成片名 / 封面主标题同一套文案 | 定稿标题 |
 
 ---
 
@@ -139,7 +141,7 @@ r = AutoModel(model="FunAudioLLM/Fun-ASR-Nano-2512", device="cuda:0",
 ```
 
 - 依赖：transformers ≥5（要能 `from transformers import Qwen3ForCausalLM`）；**torchvision 必须与 torch 对齐**（torch 2.11 → torchvision 0.26.0+cu126），否则 `operator torchvision::nms does not exist` 会连带 Qwen3 导入失败。本机已验证可用：torch 2.11.0+cu126 / torchvision 0.26.0+cu126 / transformers 5.1.0 / funasr 1.4.29。
-- 实测（RTX 3050 8GB）：27s 片段 12.7s、10s 片段 4.7s；显存 ~3GB，模型加载 ~85s。
+- 实测（RTX 3050 8GB）：27s 片段 12.7s、10s 片段 4.7s；显存 ~3GB，模型加载 ~85s。每次启动都要重载模型（~84 s）：一部片子通常要跑 2–4 次 Nano（源片、母版、成片预演/复听），用 4.3.1 预演把成片侧压到一次，能省一轮加载 + 数分钟转写（2026-12-20 实测，耗时均已含加载：66 分钟源片 94 块 345 s、8 分钟成片 21 块 193 s；首次运行还含模型下载，源片那次加载 199.7 s）。
 - 长音频实测（RTX 3050 8GB，2026-12-15）：23:20 成片音轨 1400.28s → 59 块，模型加载 93.2s，总耗时 337.3s（约 5.6 分钟；块均 4.1s，约 5.7× 实时）；90 分钟源片 167 块约 13 分钟。所以「成片复听门禁」（4.3）每条片子重跑一次 Nano 是几分钟级的可承受成本，不要省这一步。
 - `timestamps` 与 `text` 逐字对齐（含标点，标点不给时间）；`nano_transcribe.py` 只保留非标点字、写成下游通用的 `[[start_ms, end_ms], ...]`。
 - 输出带字级 CTC 时间戳，但比实际发音系统性偏晚 **0.3–0.5s**：字幕边界如仍不准，再用 Paraformer+热词（2.2）的字符时间交叉核对；只有 Paraformer 也不可用时才退回 Whisper 词级时间戳。
@@ -199,6 +201,8 @@ python scripts/raw_patched_diff_gate.py lecture.srt lecture.patched.srt `
    - `--delete` 传有意整条删除的 raw cue 序号（1 起）；默认只豁免纯语气词（嗯/啊/呃/哦/哎/诶/就是/那个/这个），`--no-whitelist` 全部报出，`--allow` 追加豁免词。
    - 逐条确认每个列出片段：同音改字/缩写/代词修正 → 放行；**内容被删** → 回 raw 原文复核并补回。诗句残句要逐字对原诗补全（raw「一枝秋霜侵纸帐来新梦」→ 校「霜清纸帐来新梦」），绝不能默默删掉。
 3. 这门禁只管「校对稿 vs 源片 ASR」；**最终裁判是 §4.3 成片复听门禁**（对成片音轨重跑 ASR 对照字幕时间轴，零白名单）。
+4. **回目/诗题/长引文按实际念的位置归属**：raw 把前后两次念的分成两条时不要合并；用源片/成片 Paraformer 字符时间 + 实际听感核对每半句落在哪一条。2026-12-20 红楼梦42-43：开场第一次回目只念到「潇湘子」，「雅谑补馀香」30 s 后才念；旧校对稿把两半并进开头一条，开头一条显示 3.6 s 却没念完、cue 3 晚 0.6 s，剪辑后才发现，只能拆条重定时。
+5. **定稿字幕先过标点 lint**（`python scripts/srt_lint.py plan/edited.srt`，`--strict` 把 warning 也当失败）：抓重复标点（`。。`/`，，`/`？？`/`！！`/`、、`）、错配（`，。`/`。，`）、行首标点、空条、终点 ≤ 起点、条间重叠、首尾空白；**0 error 才进 `srt2ass.py`**。2026-12-20 红楼梦42-43：补丁给 raw 已带「。」的句子再追加「。」→「办生日。。」，烧完抽帧才被肉眼发现、只能重烧，lint 一行就拦住。
 
 ## 4. 剪辑表（口播驱动，剪到最短）
 
@@ -363,6 +367,36 @@ python scripts/cut_asr_timeline_check.py --nano cut_nano.json --srt plan/edited.
 
 **FAIL 处置**：不得交付。按门禁列出的时间点定位→把漏掉的字符按原话写进对应字幕条（长句拆条只插新条、不改文本；漏句直接补整条；注意字符所在时间必须被该字幕条覆盖，否则调整条边界）→ 必要时补回音频 → 重跑 `srt2ass.py`（`--max-line 21`）→ `check_ass.py` 0 mismatch → 重渲母版/重烧 → 再跑门直到 PASS。**只改了字幕没改音频**：重抽 16k wav 比对 md5 与上一版一致即可复用 `cut_nano.json`，不必再跑一次 Nano。**交付前对上传夹里的最终 SRT 再跑一次门禁**（`--srt <上传夹/…srt> --out cut_timeline_check_vN_delivered.txt`），保证交付的那份就是 PASS 的那份；改字幕重烧后的成片也要抽帧（每个改动 cue ≥1 帧，§6.3）。
 
+#### 4.3.1 门禁预演：烧录前先对「最终音频链」跑一遍（2026-12-20 起必做）
+
+**成片音轨 ≠ 母版音轨。** 2026-12-20 红楼梦42-43 实测：母版 master_v2（−19.70 LUFS）上 Nano 零插入、门禁 PASS；烧录 pass 过完 loudnorm（−14 LUFS）、封装再过了 alimiter 的**成片音轨**上，Nano 在 01:42、05:48 各多切出 1 个字（嗯 / 本）→ 烧完才发现，只能改字幕整片 4K 重烧（~4 分钟）。所以把门禁前移：**烧录前先用与烧录完全相同的音频链（含两遍 AAC 192k）只处理音频，抽 16k wav 跑 Nano 定稿字幕，再一次烧录**。实测（40 s 样本）：音频-only 两遍复刻抽出的 16k wav 与「成片 → alimiter 限幅 mp4」链抽出的 16k wav **md5 逐字节一致**，烧后可直接复用同一份 Nano JSON。
+
+```powershell
+# ① 预演：复刻烧录 pass（loudnorm 的 measured_* 换成本片母版第一遍实测值，下面 5 个数是本片值）→ AAC 192k m4a；再复刻封装 pass（alimiter latency=1）→ AAC 192k m4a
+ffmpeg -y -v error -i master_v2.mp4 -vn -af "loudnorm=I=-14:TP=-1:LRA=11:measured_I=-19.70:measured_TP=0.24:measured_LRA=4.70:measured_thresh=-29.79:offset=0.70:linear=true,aresample=48000" -c:a aac -b:a 192k chk/preview_a1.m4a
+ffmpeg -y -v error -i chk/preview_a1.m4a -vn -af "alimiter=limit=0.8:level=0:latency=1,aresample=48000" -c:a aac -b:a 192k chk/preview_a2.m4a
+ffmpeg -y -v error -i chk/preview_a2.m4a -vn -ac 1 -ar 16000 chk/final_preview_16k.wav
+# ② 预演 wav 跑 Nano（8 分钟成片约 3–5 分钟）→ 门禁
+python scripts/nano_transcribe.py --src chk/final_preview_16k.wav --out chk/cut_nano_final.json --srt chk/cut_nano_final.srt --device cuda:0
+python scripts/cut_asr_timeline_check.py --nano chk/cut_nano_final.json --srt plan/edited.srt --out chk/cut_timeline_check_final.txt
+# ③ FAIL → 按 4.3 处置改字幕 → retime_para → srt2ass → check_ass → 再审到 PASS；然后只烧这一遍
+# ④ 烧完（burn + alimiter 封装 → final_subs_v2c.mp4）抽 16k wav 比 md5：一致则复用 ② 的 JSON，不一致必须对成片重跑 Nano
+ffmpeg -y -v error -i final_subs_v2c.mp4 -vn -ac 1 -ar 16000 chk/cut_final_16k.wav
+Get-FileHash -Algorithm MD5 chk/final_preview_16k.wav, chk/cut_final_16k.wav | Format-Table Hash, Path
+```
+
+- 预演的两遍滤镜串必须与烧录/封装逐字一致（loudnorm 的 `measured_*` 用母版实测值；`alimiter` 必须带 `latency=1`，见 §9）。只改字幕、不重烧成片时不需要重跑 Nano；只有音频链变了才重跑。
+- 省下的是一次整片重烧 + 重复 Nano；**最终交付依据仍是 ④ 的 md5 相等或对成片重跑的 Nano**（门禁对象永远是成片音轨）。
+
+#### 4.3.2 插入字裁决：先判真伪，再按零白名单写入（2026-12-20 起）
+
+门禁报 `insert`（ASR 有、字幕没有）时，先花 1–2 分钟判断是**真的漏字/轻声**还是 **ASR 多切**，再改字幕：
+
+1. **数能量音节**：同一段音轨先备好两份字级时间——Nano（门禁用的 `chk/cut_nano_final.json`）和 Paraformer（对同一 16k wav 跑 `python scripts/funasr_transcribe.py --src chk/final_preview_16k.wav --out chk/cut_para_final.json --device cuda:0 --hotword "…"`）——再叠能量条：`python scripts/syllable_map.py --wav chk/final_preview_16k.wav --a 101.0 --b 104.0 --chars PF=chk/cut_para_final.json --chars NF=chk/cut_nano_final.json`（烧后复核把 wav 换成 `chk/cut_final_16k.wav`）。脚本打印 30 ms 能量条 + Para/Nano 字级时间叠加，并自动列出 ≥−30 dB 的能量团个数；JSON 配对按各生产脚本的口径（Nano 每非标点字 1 个时间；Paraformer 每汉字 1 个、每段连续 ASCII 字母数字串共用 1 个时间再均分——`syllable_map.py` 自动识别 `1:1`（纯汉字逐字）/ `unit`（含 ASCII 串）/ `char`（Nano）/ `unit-prefix` 模式，并在每组时间下打印配对数，配不上直接报错）。能量团数 = 字数 → 没有多出来的音节（2026-12-20：「嗯」处只有 10 个音节 =「有点贵族大小姐的傲气」10 字，前一个「有」只是被拉长到 0.33 s；「本」处 = 本来 / 这些 / 钱 5 音节）。**源片对应段**用 §0 抽好的 `asr/source_16k.wav`：Paraformer 时间先跑 `python scripts/funasr_transcribe.py --src asr/source_16k.wav --out asr/paraformer.json --device cuda:0 --hotword "…"`，Nano 时间用 §0 的 `nano.json`，再 `--wav asr/source_16k.wav --chars PF=asr/paraformer.json --chars NF=nano.json`（含 hello / AI 等英文串也能正确配对）。
+2. **看 ASR 自洽**：同一段音轨两次 Nano 在同一位置给出**不同的字**（v1b 听成「比」、v1c 听成「本」）→ 典型多切。
+3. **升压复听**（只在 2–5 s 短窗）：`python scripts/whisper_words.py --wav chk/final_preview_16k.wav --clips clips.txt --gain-db 8 --prompt "…人名/回目…"`（烧后复核把 wav 换成 `chk/cut_final_16k.wav`，源片对应段用 `asr/source_16k.wav` +20 dB；wav 必须 16 kHz 单声道 16-bit，脚本会对其它采样率直接报错），`clips.txt` 每行 `tag a b`（或 `[cue 33] a b`），看 Whisper 是否听到那个轻声字：句尾轻声「了」（p=0.87）这类是真字；−48～−55 dB 的 0.25 s 气团升压后 Whisper 仍听不到 → 是换气。脚本已自动预载 cublas/cudnn DLL（Windows 上直接 `from faster_whisper import WhisperModel` 会报 `Library cublas64_12.dll is not found`）。
+4. **裁决口径**：真的漏字/轻声字 → 按原话写入字幕（如「太漂亮了。」）；多切出的字 → 零白名单规则不变，**照写进字幕**（「刘姥姥，嗯，」「很得体啊，本，本来」），报告注明裁决证据。零白名单的含义：**只要最终门禁用的那份 Nano JSON 里有这个字，就必须写进字幕**——不写，对同一份 JSON 重跑门禁永远 FAIL。「不写」只适用于它只出现在已废弃的早期轮次、而最终接受的那份成片音轨 Nano 里已经没有它（例：alimiter 没带 `latency=1` 的 v1b 在 07:07.70 听出「有」，修正音频链后最终 v1c/v2c 的 Nano 不再听出 → 不写）；是否有这个字以**最终门禁所检查的那份 JSON** 为准。改完重跑门禁直到 PASS；`replace` 差异按「他↔她 / 同音字 / 多字→少字 / 已知幻听」归类过一遍即可。
+
 ## 5. 渲染
 
 ### 5.1 帧精确分段渲染（推荐）
@@ -413,6 +447,7 @@ python scripts/render_cut.py --segments ... --src ... --out ... --ass ... --cpu
 - **右下角有摄像头画中画**：108px 加粗、描边 6、阴影 2、**仍然底部居中**（Alignment 2，左右边距各 160）。不要为了躲摄像头改成左下角——最长 21 字一行居中后离右下气泡仍很远，用户明确要求「尽量居中」。
 - 换行 ≤21 字/行，优先两行；单条最短显示 0.8s（重定时后过短的 cue 拉到 0.85s）。
 - `srt2ass.py` 支持 `--preset camera-right` 等样式；`--size 120` 可改字号（默认已是 120）。
+- **出 ASS 前先 lint**：`python scripts/srt_lint.py plan/edited.srt`（0 error 才继续）；折行 ≤21 字由 `srt2ass.py --max-line 21` 负责。
 - **字号先给用户看样张**：正式渲染前挑一段有台词的 10 秒素材，用真实 cue 文本（含最长句）按 120/150/180 各渲一版，抽两帧（短句+长句）拼给用户选。样式争议在样张阶段解决，别等整片渲完再返工（4K 全片重渲 ~30 分钟）。
 - **预览帧工具**：`preview_subs.py` 把指定输出时刻正在显示的那条字幕，按给定 ASS 样式烧到源片对应的真实帧上；默认选「最长行 + 3 个分布点」，正好覆盖最长句、两行句和普通句，输出 1600px PNG：
   ```powershell
@@ -526,11 +561,15 @@ ffmpeg -y -v warning -i master_vN.mp4 -vf "ass=plan/dialogue.ass,ass=plan/chapte
   -c:v h264_nvenc -preset p5 -rc vbr -cq 21 -b:v 0 -maxrate 25M -bufsize 50M -pix_fmt yuv420p `
   -c:a aac -b:a 192k -movflags +faststart final_subs_vN.mp4
 ffmpeg -y -v warning -i final_subs_vN.mp4 -c:v copy `
-  -af "alimiter=limit=0.8:level=0,aresample=48000" -c:a aac -b:a 192k -movflags +faststart final_subs_vNb.mp4
+  -af "alimiter=limit=0.8:level=0:latency=1,aresample=48000" -c:a aac -b:a 192k -movflags +faststart final_subs_vNb.mp4
 # 验收：ffmpeg -hide_banner -nostats -i final_subs_vNb.mp4 -vn -af ebur128=peak=true -f null - 2>&1 | tail -14
+# 漂移：python scripts/qa_cut_drift.py --out final_subs_vNb.mp4 --src input.mp4 --segments plan/segments.round3.json --windows 20
 ```
 
 结果：−14.7 LUFS integrated / true peak −1.5 dBFS / LRA 4.9 LU（v5/v6/v7 三版完全一致）。**只改字幕重烧后**：抽 16k 单声道 `ffmpeg -i 成片.mp4 -vn -ac 1 -ar 16000 chk/cut_vN_16k.wav` 与上一版 md5 比较，一致即可证明音轨逐字节未变，直接复用上一版的 `cut_nano.json`（见 4.3）。
+
+- **`alimiter` 必须带 `:latency=1`**（2026-12-20 实测）：默认 `latency=false` 时封装出的成片整体滞后 **+5.00 ms**（`qa_cut_drift.py` 直接报 lag +5.00 ms），`latency=1` 后漂移 0.06 ms（1 个 16k 采样点）。封装后必跑 `qa_cut_drift.py`，漂移 >1 个 16k 采样点（0.0625 ms，与交付前自检的「≤1 个采样点」同一门槛）不交付。
+- 红楼梦42-43 实测（不加 `volume` 余量）：母版 −19.70 LUFS / TP +0.24 / LRA 4.70 → 烧录 pass 挂 `loudnorm=I=-14:TP=-1:LRA=11:measured_I=-19.70:measured_TP=0.24:measured_LRA=4.70:measured_thresh=-29.79:offset=0.70:linear=true,aresample=48000` → −14.2 LUFS / TP −0.7 → alimiter `limit=0.8:level=0:latency=1` → **−14.4 LUFS / LRA 3.3 / TP −1.6 dBFS**。
 
 > 实测：录屏源 I≈−24 LUFS、手机源 I≈−29~−30 LUFS，按素材中位数分别 +8 / +14 / +15 dB，总响度再归一到 −14。
 
@@ -547,6 +586,8 @@ ffmpeg -y -v warning -i final_subs_vN.mp4 -c:v copy `
 
 十几分钟以上的成片加一条贴底的章节进度条：观众既知道「看到哪了」，也知道「还剩几个章节」。
 样张见 `assets/chapter_bar_sample.png`（v6 成片 10:00 处，第二章高亮状态）。
+
+> **章节标题必须先问用户（2026-12-20 用户要求）**：按内容把全片分成几章、每章叫什么，先拟好整套方案（章数 + 每章标题，通常 4–8 章、标题尽量 ≤6 字；`chapter_bar.py` 不截断长标题，宽度按「章节秒数/总长×3840」估算、60px 字号每字约 60px——红楼梦37 首版 8 章长标题在 191px 的窄段溢出并与后章重叠，改成 7 章短标题才放下）列给用户确认或修改；**用户点头之前不生成 `chapters.ass`、不烧进成片**。用户改名后按 11.3 用定稿标题重生成并重烧。
 
 ### 11.1 规格（4K 3840×2160）
 
@@ -576,7 +617,7 @@ python scripts/chapter_bar.py --duration 1467.433 `
   --out plan/chapters.ass
 ```
 
-- `--boundaries` 是内部章节边界（不含 0 和总长），`--titles` 用 `|` 分隔，数量 = 章节数。
+- `--boundaries` 是内部章节边界（不含 0 和总长），`--titles` 用 `|` 分隔，数量 = 章节数；`--titles` 必须是用户确认过的章节标题。
 - 颜色：`--active` 当前章节色（剪辑者按片子气质自定）、`--fg` 普通标题色、`--band-color/--band-alpha` 条带底色与透明度、`--sep-alpha` 分隔线透明度。示例里的 `FFD700` 只是 v6 的选择，不是默认风格。
 - 默认按 3840×2160、96px 条带、60px 字号；其它分辨率只改 `--width/--height`，纵向位置按底部相对计算。
 - 产物是独立 ASS，**和字幕分开**：字幕改稿不用重生成进度条。
@@ -648,16 +689,16 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 
 - 每张一个 HyperFrames 工程（`covers/cover169|cover43|cover916/`）：`index.html` 是完整文档，root 上写 `data-no-timeline` 和 `data-width/data-height`，尺寸与目标画幅一致。
 - 出图：`npx hyperframes snapshot covers/cover43 --at 0 --no-end --output covers/out43`，取 `frame-00-at-0s.png`；三张分别出，不要用一张裁三份。
-- 文案：主标题 6–8 字 + 一句钩子；一个主特征占画面 40%+，不塞小字，缩到 320px 宽仍要读得清（主特征必须大、显眼，宁可删字也不要缩小）。
+- 文案：主标题 6–8 字 + 一句钩子；一个主特征占画面 40%+，不塞小字，缩到 320px 宽仍要读得清（主特征必须大、显眼，宁可删字也不要缩小）。**封面主标题 / 视频标题的文案先列候选给用户确认（§15），确认前不出图。**
 - AI 背景（Codex image_generation 或 ChatGPT 生图）：prompt 写明 `16:9 landscape` / `4:3` / `vertical 9:16`，并写 `no text, no letters, no Chinese characters, no watermark`；同时指定 `left half / upper-left / top third mostly empty` 给标题留白。中文大字交给 HyperFrames 排版，AI 生成的汉字容易糊。
-- 出图后全尺寸逐字验字，错字重出；三张都复制到交付目录 `03_封面/`，文件名带 `_16x9/_4x3/_9x16`。
+- 出图后全尺寸逐字验字，错字重出；验过的原图用 `scripts/resize_covers.py` 缩到平台标准尺寸并命名成 `covers/cover_169.png` / `cover_43.png` / `cover_916.png` / `cover_34.png`（3:4 可选；`--thumb-dir covers/thumb` 另出 320px 缩略图验可读性），再由 `package_delivery.py` 复制进 `上传\<stem>_封面_16x9.png` / `_4x3` / `_9x16` / `_3x4`——交付目录不再有 `03_封面/` 子目录（见「交付目录」）。
 - **抖音双尺寸（2026-12-08 用户指出「抖音竖屏封面比例不对」）**：信息流竖版是 9:16（1080×1920）；个人主页/作品墙是 **3:4（1080×1440）**，平台会从 9:16 中间裁掉上下各 240px。投抖音主页或小红书时单独出一张 3:4（AI 按 3:4 重排：主体在上、三行标题在下，不放边缘），文件名带 `_3x4`。
 - **ChatGPT 全 AI 封面（图上直接出中文，2026-12-09 用户要求「让 ChatGPT 生成封面，写到技能」）**：Codex CLI 的 `image_generation`（`codex features list` 确认 `image_generation stable true`）能一次生成「背景 + 中文标题」成品，红楼梦 34–35 四张全部用它出。流程：
   1. 每个比例写一个 prompt 文件，画幅写第一句：`16:9 landscape (1920x1080)` / `4:3 (1440x1080)` / `vertical 9:16 (1080x1920)` / `portrait 3:4 (1080x1440)`。
   2. 标题逐字列出（含换行与颜色），并写死 `only the exact characters specified above, no other Chinese characters anywhere, no red seal, no stamp, no watermark, no English words, no pinyin`。
-  3. 运行 `codex exec --skip-git-repo-check -C . - < prompt_169.txt`，**一次只跑一个比例**（并行会 tls handshake eof）。成品在 `~/.codex/generated_images/<session-id>/*.png`，按时间取最新。
+  3. 运行 `codex exec --skip-git-repo-check -C . - < prompt_169.txt`，**一次只跑一个比例**（并行会 tls handshake eof）。成品在 `~/.codex/generated_images/<session-id>/*.png`，按时间取最新。四个比例串行约 8 分钟（每个 1.5–2 分钟）：先出最常用的 **16:9 + 9:16**，逐字核对标题无误后再补 4:3 + 3:4；标题文案要改就趁前两张先改好，避免四张一起返工。
   4. **Codex 自报「某字字形有误」不可信**：本次 16:9 / 4:3 / 9:16 它都说「黛」错了，实际 2× Lanczos 放大逐字核对全部正确。必须自己裁标题/副标题区放大验字，以肉眼为准。
-  5. 模型输出是原生比例（如 1672×941、941×1672），交付前用 Lanczos 缩放到平台标准尺寸（1920×1080 / 1440×1080 / 1080×1920 / 1080×1440）。
+  5. 模型输出是原生比例（如 1672×941、941×1672），交付前用 Lanczos 缩放到平台标准尺寸（1920×1080 / 1440×1080 / 1080×1920 / 1080×1440）：`python scripts/resize_covers.py --out-dir covers --thumb-dir covers/thumb --in 169=covers/raw/cover_169_v1_raw.png --in 43=covers/raw/cover_43_v1_raw.png --in 916=covers/raw/cover_916_v1b_raw.png --in 34=covers/raw/cover_34_v1_raw.png`，产物即 `covers/cover_169.png` / `cover_43.png` / `cover_916.png` / `cover_34.png`（`package_delivery.py` 的源文件名）。
   6. 验字发现错字时：先重跑生成（改 prompt 强调该字），仍错再退回「AI 背景 + HyperFrames 排字」。
   7. **实物截图作参考（2026-12-19 用户规则，适用于所有 Codex / ChatGPT 生图）**：除「讲解书」类纯原理/概念讲解（没有对应实物）外，**一律要附上实物截图**；电子相关内容**必须**有实物截图。做法：先从源片/成片抽帧（`ffmpeg -ss T -i src -frames:v 1`）挑 2–3 张能展示实物全貌的帧、裁掉人手/腿脚/杂物，再 `codex exec --skip-git-repo-check -C covers -i ref1.jpg -i ref2.jpg -i ref3.jpg - < prompts/ref_prompt_<tag>.txt`（`-i` 要在 `-` 之前，prompt 走 stdin；串行）。prompt 写明 `the attached photos are real frames from this video … the source of truth for the still life`，列出必须保留的真实物件，并写 `Remove the person completely — no legs, no feet, no hands`。实测（DIY 告别片）：模型会把真实面包板/杜邦线/线圈炮/3D 打印机器人/键盘/电池组按实物重排并重打暖光；纯文字直出只会画出想象中的通用模块。16:9 / 4:3 若标题偏小，加「FILLING the left half … line 1 spanning about 85-90% of the left half」再出一版。
 
@@ -712,9 +753,11 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - 每条动效中点附近抽帧：文案对、位置对、不压字幕带 / 人像；框选与参考帧 UI 对齐；flash 在静音处；同一时刻无两卡重叠。
 - 全解码 0 错误、帧数 = 时长 × fps；音频未重编码（响度沿用字幕版）。
 
-## 15. 交付后自动更新标题（必须，2026-12-09 用户要求「剪好视频，自动更新标题」）
+## 15. 交付后自动更新标题（必须，2026-12-09 用户要求「剪好视频，自动更新标题」；2026-12-20 补：标题文案先问用户）
 
-定剪并验收通过后，标题自动定稿并同步更新，不等用户再问：
+**标题文案由用户定（2026-12-20 用户要求「每章节标题和视频标题都必须先问我」）**：出封面、定成片名之前，按片子内容拟 2–4 个视频标题候选（短标题 6–10 字，可带副题如「／红楼梦42-43回」，风格见 §13 封面文案规则），连同章节标题整套方案（§11）一起列给用户，用 AskUserQuestion 或文字请用户选/改；**用户确认之前不出封面、不定成片名、不烧章节条**。红楼梦42-43 剪辑者自己拍板了「攒金庆寿，撮土为香／红楼梦42-43回」和 6 章标题（开场·金兰契|母蝗虫|凑份子|凤姐算计|尤氏还钱|宝玉祭金钏），烧完交付后被用户纠正。
+
+用户选定后，定剪并验收通过时自动同步更新三处，不等用户再问：
 
 - **成片名**：`主题_核心内容_版本_时长.mp4`（如 `红楼梦34-35_一双旧手帕喜悲笑惧愧_4K_6m38s.mp4`），时长按最终成片取到 0.1s。
 - **范围核验（2026-12-09 用户当场质疑「你确定是32回？」）**：标题/封面里的回数、集数、章节范围必须按**实际讲授范围**核验——以讲师自报的回目（开场 + 逐回）+ 屏幕回目帧为准；前情回顾、「前面两回中」「后文」预告、片尾滚到的下一回都不算覆盖。本次讲座开场 00:59 自报「三十四回」、54:11 自报「三十五回」，32–33 只是前情、36 只在片尾滚动，正确范围是 **34–35 回**，曾误标 32–36（照零散提及扩大范围）导致四张封面和全部文件名返工。
@@ -755,7 +798,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | Whisper 词时间戳拉长 | 误判「这个词被剪了」 | 对可疑区间算 50ms RMS 剖面，有能量才是真洞 |
 | 互相关测漂移 ±50ms | 以为字幕漂了，越校越乱 | 先在旧版成片同段标定；帧对齐用 `check_frames.py` 比 PSNR |
 | 只看时长验收字幕 | 错位成片被放过 | 6.3 抽 2–4 帧看烧录内容与位置 |
-| **kaggle kernels output 下整包** | 几百 MB 起步、可能好几 G（kernel 的 working 里是 clone 的仓库和模型） | 加 `--file-pattern ".*\.(srt|json)$"`，或用 API `list_kernel_session_output` 只取要的文件 |
+| **kaggle kernels output 下整包** | 几百 MB 起步、可能好几 G（kernel 的 working 里是 clone 的仓库和模型） | 加 `--file-pattern ".*\.(srt\|json)$"`，或用 API `list_kernel_session_output` 只取要的文件 |
 | Kaggle dataset 建不了 | `You are not allowed to create a dataset as this owner` | `dataset-metadata.json` 的 id 要用**登录用户名**（`kaggle config view` 的 username），不是显示名 |
 | 新片段里混进黑帧/空镜 | 某一段两三秒全黑，混剪时不易发现 | 拼完用 `sample_piece_frames.py` 把每个新片段的中点帧拉成接触表，逐格看 |
 | 竖屏 / VFR 手机素材直接拼 | concat 报参数不一致或音画不同步 | 先 `normalize_phone.py` 转成工程规格：`fps=30` 强制 CFR，竖屏走模糊背景填充 |
@@ -770,6 +813,11 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | **改字幕重烧时母版已被清理** | 只能从源片重渲母版（766 段 4K 约 17 分钟），再烧录约 10 分钟 | 母版留到交付确认后再删；改字幕前先确认 `master_vN.mp4` 还在，或先按 §5.1 重渲母版 |
 | **上传文件名全角 ／ 被当路径分隔符** | `os.path.getsize('上传/…／红楼梦38回_4K_23m20s.mp4')` 报 FileNotFoundError（其实 ／ 是文件名一部分，不是子目录） | 用 `os.listdir(up)` 取完整文件名再 `os.path.join`；交付/校验脚本按实际文件名匹配 |
 | **只改字幕重烧后抽帧还抽旧位置** | 修改过的 cue 没检查到，烧坏的字幕/压条没发现 | 每个改动过的 cue 至少抽 1 帧 + 首尾/章节条各 1 帧（6.3） |
+| **成片音轨 ≠ 母版音轨（Nano 多切字）** | 母版上门禁 PASS，loudnorm 后的成片音轨上 Nano 在停顿边缘多切 1 个字（嗯 / 本），烧完再改要整片重烧（2026-12-20 红楼梦42-43） | 烧录前按 4.3.1 用最终音频链（两遍 AAC + alimiter 复刻）预演门禁；insert 字按 4.3.2 数能量音节裁决（同一位置两次听成不同的字 = 多切；多切也按零白名单写入字幕） |
+| **`alimiter` 默认 `latency=false`** | 成片整体滞后 +5.00 ms（`qa_cut_drift.py` 报 lag 5.00 ms），换 `latency=1` 后 0.06 ms | `alimiter=limit=0.8:level=0:latency=1`；封装后必跑 `qa_cut_drift.py`，漂移 >1 个采样点不交付 |
+| **补丁造成重复标点「。。」** | 给 raw 已带句号的句子再追加句号，日志里看不出，抽帧才被肉眼看到 | 定稿前 `srt_lint.py`（0 error 才进 `srt2ass.py`） |
+| **faster-whisper 找不到 cublas64_12.dll** | 短片段升压复听报 `Library cublas64_12.dll is not found or cannot be loaded` | `os.add_dll_directory` + `ctypes.WinDLL` 预载 nvidia/cublas/bin 的 cublasLt64_12/cublas64_12、cudnn64_9；`whisper_words.py` 已内置 |
+| **章节标题 / 视频标题自己拍板** | 剪辑者按内容拟了 6 章标题和成片名直接烧录、出封面，用户：「每章节标题和视频标题必须先问我再决定」（2026-12-20） | 先拟候选（章节：几章 + 各章标题整套方案；视频标题：2–4 个）→ 用户选定 → 再烧章节条 / 出封面 / 定成片名（§11、§15） |
 
 ## 脚本
 
@@ -792,6 +840,8 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `nano_transcribe.py` | **默认首选** Fun-ASR-Nano-2512 长音频转写：FunASR 内置切块 → ≤30s 分块 → Nano → 合并字级时间戳 → 与 funasr 兼容的 JSON + SRT |
 | `full_transcribe.py` | faster-whisper 全量词级转写（`vad_filter=False`、`no_speech_threshold=1.0`），用于 ASR 备选/交叉核对与重定时兜底 |
 | `whisper_to_funasr.py` | Whisper 词级 JSON → FunASR 字级时间戳 JSON，供 `retime_from_cut_asr.py` 使用 |
+| `whisper_words.py` | 短片段 Whisper large-v3 仲裁（词级时间 + `--gain-db` 升压复听，2–5 s 窗口专用）；自动预载 cublas/cudnn DLL（4.3.2） |
+| `syllable_map.py` | 30 ms 能量条 + Para/Nano 字级时间叠加 + 能量音节团计数，裁决门禁 insert 是真字还是多切（4.3.2） |
 | `quantize_segments.py` | 切点量化到 1/fps 帧网格，冲突合并 |
 | `retime_through_plan.py` | 按量化后的剪辑表逐 cue 重定时（跨界保留，整条在缺口才丢） |
 | `render_split.py` | 帧精确分段渲染：每段 NVENC/PCM + concat + 烧 ASS |
@@ -799,6 +849,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `check_frames.py` | 成片帧 vs 源帧 PSNR，验证帧级对齐 |
 | `render_cut.py` | 按 segments.json 切/拼 + 烧 ASS（NVENC 或 CPU） |
 | `srt2ass.py` | SRT → ASS，4K 中文样式 |
+| `srt_lint.py` | 定稿 SRT lint：重复标点、错配标点（`，。`/`。，`/`。？`/`！。` 等）、行首标点（每一行）、空条/空 SRT、重叠、首尾空白（每一行，含末条末行）、半角标点（含 `.`）夹汉字、引号括号配对；0 error 才进 `srt2ass.py`（3.2） |
 | `preview_subs.py` | 把字幕按指定样式烧到真实源帧，出样式预览图（不渲染整片） |
 | `retime.py` | 按成片/计划时长比重算字幕时间轴 |
 | `measure_drift.py` | 音频互相关测字幕漂移 |
@@ -821,6 +872,8 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `effects/ask_llm_effects.py` | 把编号 SRT + 参考帧发给多模态 LLM（Kimi 兼容 OpenAI 接口），产出动效 JSON 方案 |
 | `effects/compile_effects.py` | 动效 JSON → ASS 叠加层（8 种原语、安全区夹取、manifest） |
 | `effects/qa_frames.py` | 每个动效中点抽帧拼 2×3 接触表（内置 `-copyts`） |
+| `package_delivery.py` | 一条命令打包交付夹：`上传\`（成片 `<stem>_4K_<时长>.mp4` / SRT / 四比例封面 / 上传信息）+ `原始录屏\` 硬链接 + `delivery_manifest.txt`（md5+字节；时长标签自动取整）；先校验全部输入（含 `--stem`/`--tag` 文件名合法性）再落盘，`<base>` 下除 `上传\`/`原始录屏\` 外的任何项、以及两夹里不属于本次的文件或目录（例如过期的旧时长 mp4）默认报错（`--allow-extra` 放行） |
+| `resize_covers.py` | 把验过字的原始封面按 Lanczos 缩到 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 并命名 `covers/cover_169\|43\|916\|34.png`（`--thumb-dir` 出 320px 缩略图；不给 3:4 时顺带删掉上次留下的 `cover_34.png` 及缩略图），供 `package_delivery.py` 使用（§13） |
 
 `cutplan.py` / `srt2ass.py` / `retime.py` 用 546 条真实字幕跑过，产出的剪辑表（261 段 / 1102.8s）和字幕校正结果与手工版本逐字节一致。
 `retime_from_cut_asr.py` / `close_sub_gaps.py` / `sub_gap_stats.py` / `qa_cut_drift.py` 用围城6 真实工程回归：重定时 SRT 与成片同源，空隙统计 8.1s、音画漂移 0.06ms。`tighten_energy.py` 用「让Agent监督Agent」回归：382.8→297.8s（170 段），残余 ≥0.4s 空档 0，漂移 0.06ms，`--gaps-out` 只含本轮删除量（86.8s），不把已剪历史空档算进菜单。
@@ -828,6 +881,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 `effects/` 三件用 6:22 成片真实方案回归：Kimi K3.1 Pro 设计的 40 个动效编译出 146 个事件，40/40 抽帧命中、未压字幕/人像；交付 4K 与 1080p 两版。
 `raw_patched_diff_gate.py` / `cut_asr_timeline_check.py` 用红楼梦38 真实工程回归：raw→patched 审计（`lecture.srt` 494 → `lecture.patched.srt` 490，`--delete 12,391,478,479`）flag 74 条与旧版逐字节一致；成片复听门禁 v5 缺失 16 处 → v6 白名单 9 处（被用户否决）→ v7 零白名单 `--min-missing 1` 文本缺失 0、未覆盖 ASR 字 0、空隙语音 0、词序对调 2、替换差异 255（人工确认均为同音/代词/改写，非缺失）。
 `retime_para.py` 用让Agent剪视频真实工程回归：`lecture.cues.srt` + `chk/deliver_para.json` 输出与交付 `plan/edited_v3.srt` 逐字节一致（48 条，相似度 0.917，765 个时间戳全用上）；`sync_diag_para.py` 在该片验收：首字−条起点中位 +0.080s（p10..p90 +0.080），条起点−停顿结束中位 −0.01s。`sync_diag.py`（Nano 版诊断，留在工程目录）对照：旧 Nano 重定时 SRT 对 Paraformer 的 dS 中位 −0.120s、p10 −1.135、p90 +0.818、极值 −1.801/+1.342。
+`syllable_map.py` / `whisper_words.py` / `srt_lint.py` / `package_delivery.py` / `resize_covers.py`（2026-12-20 新增）回归：`syllable_map.py` 在红楼梦42-43 源片 `asr/paraformer.json`（含 hello / AI 两段 ASCII 串，2218 ts / 2218 units / 2223 chars，unit 模式）逐字对上 `retime_para.para_chars`（2223 字 0 mismatch），窗口 3390.8–3393.3 得「而且做的很得体啊本来这些钱」；`asr/nano.json`（含 ってね，2069 ts，char 模式）2069 字 0 mismatch；`chk/cut_para_final.json`（1969 ts / 1969 units / 1969 chars）报 `1:1` 模式；合成 ASCII-run 样例的 unit / `1:1` / char 模式都把时间正确落到各字；`srt_lint.py` 在 `edited_v3.srt` 报 1 error（cue 39「。。」）、`edited_v5.srt` 0 error 0 warning（`--strict` 也 PASS），空 / 纯空白 SRT 报「空 SRT」FAIL，合成样例抓出「？。」「！。」与第 2 行行首「，」、末条末行尾随空格报 ERROR、「好的.」报半角 `.` 紧贴汉字 WARN（只 1 error + 1 warning），且不误报「？！」「！？」；`package_delivery.py` 在临时目录跑通（四比例封面映射、原始录屏硬链接 samefile、ffprobe 自动时长标签 0m40s、manifest md5、源=目标时跳过不报 SameFileError、夹里有过期文件 / 过期子目录 / base 层多余项都报错而 `--allow-extra` 放行且不进清单、`--stem` 含 `/`/`:`/首尾空格/结尾点与 `--tag` 含 `|` 都在创建目录前拒绝、缺 raw / 封面在落盘前退出、dur_tag 180.5→3m01s）；`resize_covers.py` 四比例输出 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 与 320px 缩略图、缺 3:4 跳过并删掉旧的 `cover_34.png` 及缩略图；两脚本合计 32 项检查全 PASS；`whisper_words.py` 在 GPU 上自动预载 DLL 输出词级时间，48 kHz wav、坏 clips 行、越界区间都在加载模型前报错退出；4.3.1 音频-only 两遍 AAC 预演与「成片 → alimiter 限幅 mp4」链抽出的 16k wav md5 一致（40 s 样本）。
 
 ## 交付目录
 
@@ -846,6 +900,15 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - 交付更新：改字幕重烧后的新版直接**覆盖** `上传\` 里同名成片和 SRT（v5→v6→v7 都这样），旧版 md5/字节数记进工程目录的 `剪辑报告.md`，上传夹不放多版本。
 - 清理口径：Agent-Videos 工程目录只留代码/数据（py/json/srt/ass/csv/md/log/txt），删掉母版、成片、中间 wav、抽帧 png、`__pycache__` 等大文件（红楼梦38 清理后约 57MB）；原始录屏素材保留。
 
+**一条命令打包（`scripts/package_delivery.py`，2026-12-20 起）**：
+
+```powershell
+python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --stem "凤姐心机算尽巧凑份子，宝玉不安羞愧暗祭金钏／红楼梦42-43回" `
+  --mp4 final_subs_v2c.mp4 --srt plan/edited_v5.srt --raw "$env:USERPROFILE\Videos\2026-12-20 10-11-49.mp4" --upload-info 上传信息.txt
+```
+
+建 `上传\` + `原始录屏\`、复制成片（`<stem>_4K_<时长>.mp4`——时长标签由 ffprobe 取视频流时长四舍五入到秒自动生成，477.733 s → `7m58s`，`--tag` 可覆盖）/ SRT / 封面（`covers/cover_169|43|916|34.png` → `…_封面_16x9|4x3|9x16|3x4.png`，缺 3:4 自动跳过）/ 上传信息.txt；原始录屏用 `os.link` 硬链接（同盘不占空间，已存在则校验是同一文件）；复制后逐个比对 md5，最后写工程目录 `delivery_manifest.txt`（每个交付文件的 md5 + 字节）。所有输入先校验再落盘；`上传\`/`原始录屏\` 里若有不属于本次的旧文件或目录（例如重剪后时长标签变了留下的旧 `<oldtag>.mp4`）直接报错退出，清理后再跑（`--allow-extra` 可放行，但清单只写本次文件）；`<base>` 下除 `上传\`/`原始录屏\` 外的任何项同样报错。`--stem`/`--tag` 必须是不含 `< > : " / \ | ? *`、首尾无空格、不以 `.` 结尾的文件名片段（标题里的斜杠写全角 `／`），否则在任何写入前退出。
+
 ## 交付前自检
 
 - [ ] 全量解码 0 错误
@@ -855,9 +918,11 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - [ ] 校对稿已过 raw→patched 差分门禁（3.2）：`raw_patched_diff_gate.py` 列出的差异逐条有结论，无未解释的 ≥2 字删除
 - [ ] `edited.srt` 条数 = 保留句数，无丢句
 - [ ] 字幕空白已统计（`sub_gap_stats.py`）：有语音空白接近 0，长空档都有解释
-- [ ] 成片与源片音画映射漂移 ≤1 个采样点（`qa_cut_drift.py`）
+- [ ] 成片与源片音画映射漂移 ≤1 个采样点（`qa_cut_drift.py`）；`alimiter` 带 `latency=1`（默认 false 会滞后 +5 ms）
 - [ ] `check_ass.py` 0 mismatch；抽 2–4 帧 + 每个改动过的 cue ≥1 帧确认字幕内容与位置（6.2/6.3）
+- [ ] 定稿 SRT 已过 `srt_lint.py`：0 error（3.2）
 - [ ] **成片复听门禁 PASS（4.3，零白名单）**：`cut_asr_timeline_check.py` exit 0——文本缺失 0（少 1 个字也 FAIL）、未覆盖 ASR 字 0、空隙语音 0；词序对调单列；对上传夹最终 SRT 复跑同样 PASS
+- [ ] 门禁预演（4.3.1）做过：烧前用最终音频链（含两遍 AAC + `alimiter latency=1`）预演 Nano 并 PASS；烧后成片 16k wav md5 与预演一致（或已对成片重跑 Nano）；insert 字已按 4.3.2 裁决并留证据
 - [ ] **字幕同步验收（4.2.6）**：`sync_diag_para.py` 跑过——首字−条起点中位 ≈ +0.08s（p10/p90 贴近中位）、条起点−停顿结束中位 ≈ 0；重定时用的是 `retime_para.py`（Paraformer 时间）而不是 Nano 时间
 - [ ] 只改字幕重烧后：成片 16k 音轨 md5 与上一版一致（复用 `cut_nano.json`）或已重跑 Nano；音轨 md5 记进剪辑报告
 - [ ] 首帧/尾帧不黑、字幕居中且不挡关键 UI
@@ -865,6 +930,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - [ ] 紧剪成片残余空档：−35dB 下 **≥0.4s 为 0**（≥0.3s 允许几处，最长 ≤0.35s）
 - [ ] 加回菜单按最终时间轴重算，每轮被删区间有 `round` 标记
 - [ ] 三比例封面已出（16:9 / 4:3 / 9:16）；投抖音主页另出 3:4（1080×1440），320px 缩略图下主标题可读；AI 图内文字逐字放大验过
-- [ ] 标题已自动更新：成片名 / 会话标题 / 封面主标题同一套文案（§15）
-- [ ] 交付目录只有 `上传\` 与 `原始录屏\`；上传夹成片/SRT 的 md5、旧版 md5 已记进 `剪辑报告.md`；工程目录已清理大文件
+- [ ] 视频标题与各章节标题已经用户确认（先拟候选 → 用户选定后才烧章节条、出封面、定成片名，§11/§15）
+- [ ] 标题已同步：成片名 / 会话标题 / 封面主标题同一套用户确认过的文案（§15）
+- [ ] 交付目录只有 `上传\` 与 `原始录屏\`（`package_delivery.py` 打包，`delivery_manifest.txt` 有 md5+字节）；上传夹成片/SRT 的 md5、旧版 md5 已记进 `剪辑报告.md`；工程目录已清理大文件
 - [ ] 动效版（如做了）：每条动效抽帧核对，未压字幕带/人像；全解码 0 错误、帧数一致；时间轴重剪后已用新 SRT 重编译
