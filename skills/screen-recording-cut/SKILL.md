@@ -31,6 +31,17 @@ agent_created: true
 适用：几十分钟的 4K 录屏（屏幕 + 摄像头画中画），靠说话推进的长视频。目标是压到十几分钟、字幕烧进画面。
 不适用：从零做视频（用 hyperframes）、复刻别人的成片（用 reverse-any-video）。
 
+## 第 0 步：先起 ASR，再做其它（2026-12-20 用户要求）
+
+**接到剪辑任务后第一件事就是启动 FunASR 转写**（抽 16k wav → 后台跑 `nano_transcribe.py`，日志重定向到文件），**不要**先做长时间抽帧、勘察、环境检查才启动。转写是前期最耗时的一步（2026-12-20 实测 66 分钟源片 Nano 345 s、约 6 分钟），必须最先跑起来与抽帧/勘察/读报告并行，加快整体速度。
+
+```powershell
+New-Item -ItemType Directory -Force asr | Out-Null   # asr/ 目录要先建好，nano_transcribe.py 不会自动建
+ffmpeg -y -v error -i input.mp4 -vn -ac 1 -ar 16000 -c:a pcm_s16le asr/source_16k.wav
+# 用 run_in_background 后台跑（命令末尾重定向到日志）；完成后会收到通知，stdout 有 flush，可 tail asr/nano.log 看进度
+python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt lecture.srt --device cuda:0 > asr/nano.log 2>&1
+```
+
 ## 开工前先问清三件事
 
 1. **交付形态**：成片多长？字幕是烧进画面 + 单独 SRT，还是只要 SRT？
@@ -41,6 +52,7 @@ agent_created: true
 
 | 步 | 做什么 | 产物 |
 |---|---|---|
+| 0 | **先起 ASR**（后台跑 Fun-ASR-Nano，等待期间并行做素材勘察/抽帧） | `nano.json` / `lecture.srt` |
 | 1 | 素材核对 | 时长/分辨率/帧率/音轨 |
 | 2 | ASR 识别字幕（**Fun-ASR-Nano-2512 必须首选**；Paraformer+热词 / Whisper 仅备选；**不单独跑 VAD**） | `lecture.srt` |
 | 3 | 术语 + 口误 + 他/她指代纠错（三轮 + 独立审校）→ **raw→patched 差分门禁（3.2）** | `lecture.patched.srt` |
