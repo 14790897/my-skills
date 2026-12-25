@@ -91,6 +91,7 @@ def main():
     ap.add_argument("--mp4", required=True, help="final video (project-relative or absolute)")
     ap.add_argument("--srt", required=True, help="final SRT (project-relative or absolute)")
     ap.add_argument("--tag", default="", help="duration tag like 7m58s (default: from ffprobe, rounded to s)")
+    ap.add_argument("--res-tag", default="4K", help="resolution tag in the mp4 name (default: 4K, e.g. 1080p)")
     ap.add_argument("--covers-dir", default="", help="dir with cover_169/43/916/34.png (default <project>/covers)")
     ap.add_argument("--raw", default="", help="source recording to hard-link into 原始录屏\\")
     ap.add_argument("--upload-info", default="", help="上传信息.txt to copy into 上传\\")
@@ -128,9 +129,10 @@ def main():
             sys.exit("ffprobe failed: pass --tag explicitly")
         tag = dur_tag(d)
     check_name_part("--tag", tag)
+    check_name_part("--res-tag", args.res_tag)
     covers_dir = ab(args.covers_dir) if args.covers_dir else os.path.join(proj, "covers")
 
-    jobs = [(mp4, os.path.join(up, "%s_4K_%s.mp4" % (args.stem, tag))),
+    jobs = [(mp4, os.path.join(up, "%s_%s_%s.mp4" % (args.stem, args.res_tag, tag))),
             (srt, os.path.join(up, "%s.srt" % args.stem))]
     for src_name, dst_suffix, required in COVERS:
         src = os.path.join(covers_dir, src_name)

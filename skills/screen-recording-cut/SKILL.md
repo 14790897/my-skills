@@ -11,6 +11,8 @@ description: |
   字幕重定时锚点（2026-12-16）：Fun-ASR-Nano 在紧剪音频上字级时间近似均匀（~200ms/字）不跟停顿，重定时必须用 Paraformer-zh 字符时间 + 50ms RMS 能量停顿核对（retime_para.py / sync_diag_para.py）；门禁 PASS 只证明不漏字、不证明字幕跟声音同步。
   边栏固定 SVG 人物：角色只画一次（固定形象）+ 剧情节拍状态机 + PNG 序列 overlay（围城6 实装）。
   交付封面按 16:9 / 4:3 / 9:16 三比例各出一张（HyperFrames snapshot + AI 背景），投抖音主页另加 3:4。
+  实拍/开箱/产品类封面：AI 版（Codex + 真帧参考）与成片真帧排版版（real_frame_covers.py）两版全出、给用户选（2026-12-25 拓竹 A1：只出 AI 棚拍版被用户否「不真实」）。
+  手机 VFR 源片（2026-12-25）：CFR 必须按时间戳重采样（-vf fps=30），不能按帧序号搬（PTS 漂移会让整段画面晚 1–2 帧）；编码/封装统一加 -bf 0 免 edit-list 依赖；vfr_sync_check.py pts|frames|audio 验收音画同步。
   含踩坑：ASS 厘秒 vs 毫秒导致整片字幕错位、`no_speech_threshold` 过滤掉整段真口播、cue 跨剪辑缺口被丢掉、TaskStop 杀不掉 ffmpeg 孙进程、
   filter_complex 必须解码整条源片所以中途长时间不出帧是正常的、ASS 路径冒号转义、`\b` 对中文无效。
   Triggers: "剪辑", "剪视频", "剪一下", "录屏剪辑", "口播", "识别字幕", "烧字幕", "字幕时间", "ASR",
@@ -21,7 +23,8 @@ description: |
   "字幕校对", "校对", "复听", "复听门禁", "时间轴", "时间轴缺失", "漏了", "口吃", "词序对调", "cut_asr_timeline_check", "raw_patched_diff_gate",
   "进度条", "章节进度条", "chapter bar", "底部进度条",
   "SVG 人物", "边栏人物", "剧情人物", "固定形象", "人物叠加", "围城",
-  "封面", "三比例封面", "抖音主页封面", "3:4 封面",
+  "封面", "三比例封面", "抖音主页封面", "3:4 封面", "真帧封面", "封面不真实", "开箱", "开箱视频",
+  "VFR", "时间戳漂移", "PTS", "音画同步",
   "screen recording", "cut video", "burn subtitles".
 agent_created: true
 ---
@@ -30,6 +33,7 @@ agent_created: true
 
 适用：几十分钟的 4K 录屏（屏幕 + 摄像头画中画），靠说话推进的长视频。目标是压到十几分钟、字幕烧进画面。
 不适用：从零做视频（用 hyperframes）、复刻别人的成片（用 reverse-any-video）。
+手机实拍原声片（开箱 / 装机 / 评测类，基本无旁白）同样走本技能：§1 素材核对（VFR 量 PTS 漂移）、§5.1（`-vf fps=30` 转 CFR + `-bf 0`）、§6.4（音画同步复核）、§9 响度、§11 章节条、§13 第 8 条（AI 版 + 真帧版双版封面，给用户选）。
 
 ## 第 0 步：先起 ASR，再做其它（2026-12-20 用户要求）
 
@@ -42,19 +46,18 @@ ffmpeg -y -v error -i input.mp4 -vn -ac 1 -ar 16000 -c:a pcm_s16le asr/source_16
 python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt lecture.srt --device cuda:0 > asr/nano.log 2>&1
 ```
 
-## 开工前先问清四件事
+## 开工前只问标题（2026-12-20 用户要求）
 
-1. **交付形态**：成片多长？字幕是烧进画面 + 单独 SRT，还是只要 SRT？
-2. **有没有要整段丢掉的**（失败重拍、调试、无关章节）——用户最清楚，别自己猜。
-3. **重拍的判据**：默认按「有没有真机展示」，不是「文字有没有被裁」。详见第 7 步。
-4. **章节标题与视频标题由用户拍板（2026-12-20 用户要求）**：分几章、每章标题，以及成片视频标题（= 封面主标题 = 成片名 = 会话标题的同一套文案），都由剪辑者先按内容拟好候选、列给用户选/改，**用户确认之前不烧章节条、不出封面、不定成片名**。不要自己拍板（红楼梦42-43 自己定了 6 章标题与「攒金庆寿，撮土为香／红楼梦42-43回」，被用户当场纠正）。细则见 §11、§15。
+**只问用户两样：章节标题 + 视频标题。** 别的都别问——交付形态（默认紧剪 + 烧字幕 + 单独 SRT + 章节条 + 四比例封面）、有没有要整段丢掉的、重拍判据（默认「有没有真机展示」，见第 7 步）都由剪辑者按默认口径自己定；有疑问在出片报告/加回菜单里说明，不要拿这些去问用户（2026-12-20 用户原话「你只需要问我章节和标题名」）。
+
+**章节标题与视频标题由用户拍板（2026-12-20 用户要求）**：分几章、每章标题，以及成片视频标题（= 封面主标题 = 成片名 = 会话标题的同一套文案），都由剪辑者先按内容拟好候选、列给用户选/改，**用户确认之前不烧章节条、不出封面、不定成片名**。不要自己拍板（红楼梦42-43 自己定了 6 章标题与「攒金庆寿，撮土为香／红楼梦42-43回」，被用户当场纠正）。用户可能在 Other 里直接写自己的主标题（如红楼梦44「凤姐戴绿帽，其假看官瞧」）——主标题照用原话；**视频标题照例带斜杠回数后缀「／红楼梦N回」**（2026-12-20 用户：「标题后面照例是斜杠红楼梦几回」；N 按实际讲授范围核验，见 §15）。细则见 §11、§15。
 
 ## 流程总览
 
 | 步 | 做什么 | 产物 |
 |---|---|---|
 | 0 | **先起 ASR**（后台跑 Fun-ASR-Nano，等待期间并行做素材勘察/抽帧） | `nano.json` / `lecture.srt` |
-| 1 | 素材核对 | 时长/分辨率/帧率/音轨 |
+| 1 | 素材核对（手机/相机 VFR 先跑 `vfr_sync_check.py pts` 量 PTS 漂移，§6.4） | 时长/分辨率/帧率/音轨/PTS 偏差 |
 | 2 | ASR 识别字幕（**Fun-ASR-Nano-2512 必须首选**；Paraformer+热词 / Whisper 仅备选；**不单独跑 VAD**） | `lecture.srt` |
 | 3 | 术语 + 口误 + 他/她指代纠错（三轮 + 独立审校）→ **raw→patched 差分门禁（3.2）** | `lecture.patched.srt` |
 | 4 | 按口播生成剪辑表 | `segments.json` / `edited.srt` |
@@ -63,10 +66,10 @@ python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt
 | 4.8 | **问用户定标题**（§11 / §15）：章节标题（分几章 + 各章名整套方案）与视频标题（2–4 个候选）先拟给用户选，用户确认后才烧章节条 / 出封面 / 定成片名 | 用户确认的标题 |
 | 5 | 定稿字幕 `srt_lint.py`（0 error）+ 帧精确分段渲染 + 烧字幕（**先做 4.3.1 门禁预演**：最终音频链只处理音频 → Nano → 字幕定稿，再一次性烧录） | `xxx.mp4` |
 | 5.5 | **成片复听门禁（4.3，硬门槛，零白名单）**：成片音轨重跑 Fun-ASR-Nano → 对照字幕查缺失/时间轴 → PASS 才可交付；烧后 16k wav md5 与 4.3.1 预演一致可复用同一份 Nano JSON；insert 字按 4.3.2 裁决 | `cut_nano.json` / `cut_timeline_check.txt` |
-| 6 | 质检：ASS 时间校验 + 抽帧（6.1–6.3） | 验收过的成片 |
+| 6 | 质检：ASS 时间校验 + 抽帧（6.1–6.3）；VFR 手机源片或用户报「音画不同步」→ `vfr_sync_check.py frames + audio`（6.4） | 验收过的成片 |
 | 7 | 真机展示审计 → 补拍清单 | `重拍清单.md` |
 | 8 | 动效增强版（按需）：AI 编导出方案 → ASS 叠加 → 抽帧验收 | `effects.ass` / 动效版 |
-| 9 | 交付封面（§13）：16:9 / 4:3 / 9:16（抖音主页另加 3:4），ChatGPT 直出或 HyperFrames | 四张封面 |
+| 9 | 交付封面（§13）：16:9 / 4:3 / 9:16（抖音主页另加 3:4），ChatGPT 直出或 HyperFrames；**实拍/开箱/产品类按第 8 条 AI 版 + 真帧版两版全出给用户选** | 四张封面 × 两版 |
 | 10 | 用户确认标题后自动同步（§15）：会话标题 / 成片名 / 封面主标题同一套文案 | 定稿标题 |
 
 ---
@@ -78,6 +81,14 @@ ffprobe -v error -show_entries format=duration,size,bit_rate -show_entries strea
 ```
 
 顺手确认：有没有第二路音轨、是不是 VFR、音轨是否从 0 开始。
+
+**手机 / 相机素材是 VFR：必须量 PTS 漂移（2026-12-25 拓竹 A1 开箱，用户报「感觉有点音画不同步」）**：
+
+```powershell
+python scripts/vfr_sync_check.py pts --raw input.mp4
+```
+
+标称 30 fps（`r_frame_rate=30/1`、相机 tag `capture.fps=30`、`avg_frame_rate` 30.00）**不代表** PTS 落在 k/30 网格上。实测红米 K80 的 HEVC 1080p 素材（90 kHz tick 逐帧 stts）：前 4 分钟 90% 恰为 3000 tick（另有 ±150 tick 抖动对抵消）；**4:02.75（k=7282）一帧拉长到 48.9 ms 后，接下来 3109 帧走 2998/2999 tick/帧（33.311 ms ≈ 30.017 fps）**，104 s 累计 −48 ms；随后回到 3000 tick/帧但相位不归零、停在 −41.16 ms（有口播的 a_heavy 段正落在这一段），最低 −55.0 ms。脚本末尾的 `index-identity test` 直接给出「按帧序号搬会错多少帧」：该片 12077 槽中 3369 槽会取错源帧（最多 1.65 帧）；同机同设置的 B、C 两段 0 槽、判定 OK。峰谷 ±10 ms 以内的单帧抖动（B/C 有）仍在半帧带内，序号搬运碰巧同帧，但转换一律用时间戳法（§5.1）。
 
 ## 2. 字幕识别（Fun-ASR-Nano-2512 必须首选；Paraformer/Whisper 仅备选）
 
@@ -416,6 +427,19 @@ python scripts/render_split.py --segments plan/segments.q.json --src input.mp4 -
 
 > NVENC 偶发单段失败（返回非 0、stderr 可能为空）：`render_split.py` 每段重试 3 次并打印 stderr 末尾，别整条重来。
 
+**手机 / 相机 VFR 源片：先按时间戳转 CFR，不能按帧序号搬（2026-12-25 拓竹 A1 开箱 v6→v7）**：
+
+```powershell
+ffmpeg -y -v error -i raw.mp4 -vf fps=30 -c:v h264_nvenc -preset p5 -rc vbr -cq 17 -b:v 0 -maxrate 25M -bufsize 50M `
+  -pix_fmt yuv420p -r 30 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -c:a copy -movflags +faststart src_cfr.mp4
+```
+
+- **`-vf fps=30`（默认 round=near）**：输出槽 k 取时间上离 k/30 最近的源帧 —— 这是 VFR 源唯一正确的 CFR 化。**不要**「第 m 源帧 → 第 m 帧」的序号搬运（`-fps_mode cfr -r 30` 这类旧写法）：源 PTS 一旦漂移，整段画面会平移 1–2 帧（实测 A 段 a_heavy 源 PTS −41 ms，成片画面晚约 1.2 帧，用户直接听出「感觉有点音画不同步」）。
+- 渲染器的「帧号」从此指 **CFR 源的时间槽位**（= 墙钟秒 × 30），源片 ASR 时间轴才能直接映射。原片 VFR 时不能拿原始包序号当槽位：原始第 m 帧的真实时刻是 `pts[m]`，不是 m/30。
+- 转完核对帧数 = round(时长 × fps)（A 段 12077 包 → CFR 12076 帧）；音频流拷贝后起始偏移 ≤1 ms 属正常（实测 +0.5～+0.9 ms）。
+- **编码/烧录/封装统一加 `-bf 0`**（NVENC、libx264 都认）：`render_split.py` / `render_cut.py` / `render_pieces.py` 已内置。有 B 帧时视频首包 DTS = −0.100 s、视频 elst media_time = 0.1 s；读 edit list 的播放器会裁掉，不读的播放器画面提前 0.1 s（音频 elst 只有 ~21 ms AAC priming）→ 音频相对提前 ~79 ms。`-bf 0` 后首包 DTS=PTS=0、视频 elst media_time=0，不依赖播放器行为。
+- **重建会动音频起点**：CFR `fps=30` 重采样把音频起点挪 0.5–0.9 ms，限幅器峰值采样点随之变化 → 成片 TP 会变（v6 −3.0 → v7 −1.9 dBFS），必须重新量 ebur128，确认仍 ≤ −1 dBTP（§9）。
+
 ### 5.2 单遍滤镜渲染（filter_complex，旧路径）
 
 ```powershell
@@ -497,6 +521,25 @@ ffmpeg -y -v error -ss 126.5 -i out.mp4 -frames:v 1 -vf scale=1600:-1 check.png
 
 > 曾经出过「时长对、解码 0 错误、但整片字幕偏移 6.8s」的成片——就是 ASS 厘秒 bug，只有抽帧能发现。抽出的帧还要与 5.3 的预览帧对一下字幕位置，bbox 一致才算「烧的是确认过的那版」。 
 
+### 6.4 音画同步复核（手机 VFR 源片 / 用户报「音画不同步」时必做，2026-12-25）
+
+`qa_cut_drift.py` 只管音频 vs 源音频；画面有没有跟着时间走要单独验。三件套（`vfr_sync_check.py`，raws 指向**原始 VFR 文件**，不是 CFR 副本）：
+
+```powershell
+# 0) 先量原始 PTS 漂移（第 1 步做过可跳过）：A 段最大偏差 55 ms → DRIFT / 3369 槽会取错帧
+python scripts/vfr_sync_check.py pts --raw rawA.mp4
+# 1) 帧映射：成片每段抽 8%/50%/92% 三帧，与「槽时刻最近源帧」比 64×36 灰度 MAD
+python scripts/vfr_sync_check.py frames --final final.mp4 --raws A=rawA.mp4,B=rawB.mp4,C=rawC.mp4 --plan plan/cut_plan.json
+# 2) 音频：成片音轨 vs 原始音轨逐段窗 FFT 互相关（shift ms，+ = 成片音频晚；r）
+python scripts/vfr_sync_check.py audio --final final.mp4 --raws A=rawA.mp4,B=rawB.mp4,C=rawC.mp4 --plan plan/cut_plan.json
+```
+
+- 计划格式就是 `render_edit.py` 的 `cut_plan.json`：`{"fps":30,"segments":[{"id","src","f0","f1","speed"}]}`（f0/f1 源帧号，输出帧数 = round((f1−f0)/speed)；变速段按 `select='gt(floor(n*q/p),floor((n-1)*q/p))'` 规则反推 slot，`--no-speed-map` 可关）。
+- **读法**：`frames` 每行 `OK/TIE/BAD k=… slot=… active=… near=+d(±ms) best=+d [MADs]`；`near` 是时间上离 slot 最近的源帧（CFR `fps=30` 取到的就是它），`best` 是 MAD 最小的源帧：一致 = `OK`；不一致但 MAD 差 ≤0.05 灰阶（静态画面 / 4× 快进里相邻帧几乎相同）= `TIE` 不算错（`--tie` 可调）；否则 `BAD`。没有 BAD 才 PASS（否则退出码 1）。`audio` 的 1× 段 shift 应在 ±2 ms 内（v7 实测 +0.90 ms（A/C）/ +0.50 ms（B），r 0.39–0.92），变速段经 atempo、r 低、几 ms 偏差属正常。
+- **实测对照**（拓竹 A1 开箱）：旧 v6 在 a_heavy 3/3 `best −1`（画面晚 1.2 帧，因序号搬运）；v7（`fps=30` CFR + `-bf 0`）66 个采样点 64 OK + 2 TIE + 0 BAD，a_heavy `active=10424 near=+0(−7.7 ms) best=+0`。
+- **容器自查**（顺手看）：`ffprobe -v error -show_entries stream=codec_name,has_b_frames,start_time -of default=nw=1 final.mp4` → 视频 `has_b_frames=0`、`start_time=0.000000`；首包 `ffprobe -v error -select_streams v:0 -show_entries packet=pts,dts -of csv=p=0 final.mp4 | head -3` → `0,0` / `512,512` / `1024,1024`（本片视频时间基 1/15360；有 B 帧时首包 DTS 为负、pts≠dts）。要确认视频 elst 可十六进制看 moov：有 B 帧时视频 trak 的 `elst` 是 `media_time=1536`（0.1 s，时间基 1/15360），`-bf 0` 后是 `0`。
+- 修法顺序：`build_cfr`（`-vf fps=30`）→ 重渲分段 → 音频 atempo/限幅链（同一套增益）→ mux 加 `-bf 0` → 重跑 frames/audio + elst + ebur128 + 解码 + 抽检 → 覆盖交付并更新 md5。**不要**只重渲视频而不重验音频：CFR 重采样挪动的音频起点、限幅器峰值都会变。
+
 ## 7. 真机展示审计 → 补拍清单
 
 **判断口径：观众能不能看见真机在动**（板子、模块、线材、遥控器、手、镊子、电视画面）。
@@ -570,6 +613,7 @@ ffmpeg -y -v warning -i final_subs_vN.mp4 -c:v copy `
 
 - **`alimiter` 必须带 `:latency=1`**（2026-12-20 实测）：默认 `latency=false` 时封装出的成片整体滞后 **+5.00 ms**（`qa_cut_drift.py` 直接报 lag +5.00 ms），`latency=1` 后漂移 0.06 ms（1 个 16k 采样点）。封装后必跑 `qa_cut_drift.py`，漂移 >1 个 16k 采样点（0.0625 ms，与交付前自检的「≤1 个采样点」同一门槛）不交付。
 - 红楼梦42-43 实测（不加 `volume` 余量）：母版 −19.70 LUFS / TP +0.24 / LRA 4.70 → 烧录 pass 挂 `loudnorm=I=-14:TP=-1:LRA=11:measured_I=-19.70:measured_TP=0.24:measured_LRA=4.70:measured_thresh=-29.79:offset=0.70:linear=true,aresample=48000` → −14.2 LUFS / TP −0.7 → alimiter `limit=0.8:level=0:latency=1` → **−14.4 LUFS / LRA 3.3 / TP −1.6 dBFS**。
+- **重建音频链后 true peak 必须重测**（2026-12-25 拓竹 A1 开箱 v7）：CFR 用 `-vf fps=30` 重采样后音频流拷贝起点从 +0.0 ms 变成 +0.9 ms，同一套分段增益 + `volume=6.1dB,alimiter=limit=0.55:attack=5:release=50:level=0:latency=1` 的成片 −14.3 LUFS / LRA 8.4 不变，TP 却从 v6 的 −3.0 变成 −1.9 dBFS（仍 ≤ −1 ✓）。凡是改了视频重采样或音频起点，都对最终 mp4 重跑 `ebur128=peak=true` 再看 TP。
 
 > 实测：录屏源 I≈−24 LUFS、手机源 I≈−29~−30 LUFS，按素材中位数分别 +8 / +14 / +15 dB，总响度再归一到 −14。
 
@@ -701,6 +745,18 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
   5. 模型输出是原生比例（如 1672×941、941×1672），交付前用 Lanczos 缩放到平台标准尺寸（1920×1080 / 1440×1080 / 1080×1920 / 1080×1440）：`python scripts/resize_covers.py --out-dir covers --thumb-dir covers/thumb --in 169=covers/raw/cover_169_v1_raw.png --in 43=covers/raw/cover_43_v1_raw.png --in 916=covers/raw/cover_916_v1b_raw.png --in 34=covers/raw/cover_34_v1_raw.png`，产物即 `covers/cover_169.png` / `cover_43.png` / `cover_916.png` / `cover_34.png`（`package_delivery.py` 的源文件名）。
   6. 验字发现错字时：先重跑生成（改 prompt 强调该字），仍错再退回「AI 背景 + HyperFrames 排字」。
   7. **实物截图作参考（2026-12-19 用户规则，适用于所有 Codex / ChatGPT 生图）**：除「讲解书」类纯原理/概念讲解（没有对应实物）外，**一律要附上实物截图**；电子相关内容**必须**有实物截图。做法：先从源片/成片抽帧（`ffmpeg -ss T -i src -frames:v 1`）挑 2–3 张能展示实物全貌的帧、裁掉人手/腿脚/杂物，再 `codex exec --skip-git-repo-check -C covers -i ref1.jpg -i ref2.jpg -i ref3.jpg - < prompts/ref_prompt_<tag>.txt`（`-i` 要在 `-` 之前，prompt 走 stdin；串行）。prompt 写明 `the attached photos are real frames from this video … the source of truth for the still life`，列出必须保留的真实物件，并写 `Remove the person completely — no legs, no feet, no hands`。实测（DIY 告别片）：模型会把真实面包板/杜邦线/线圈炮/3D 打印机器人/键盘/电池组按实物重排并重打暖光；纯文字直出只会画出想象中的通用模块。16:9 / 4:3 若标题偏小，加「FILLING the left half … line 1 spanning about 85-90% of the left half」再出一版。
+8. **实拍 / 开箱 / 产品类封面：AI 版 + 成片真帧版，两版全出给用户选（2026-12-25 用户要求；拓竹 A1 开箱的 AI 版曾被一句「这封面不真实」打回）**：实拍类只出 AI 摆拍有返工风险，只出真帧版又少了 AI 的视觉冲击——**默认两版各出四比例，一起给用户挑**，用户选定哪版再按哪版交付，不要自己替用户二选一。
+   - **A. AI 版**（按上面「ChatGPT 全 AI 封面」流程，配第 7 条实物参考）：用成片真帧当参考（`-i` 2–3 张：整机+成品、手持成品特写、开箱瞬间；prompt 写明 `these photos are real frames … the source of truth`，去掉人手），Codex CLI 串行出 169 / 43 / 916 / 34，逐字验字 → `resize_covers.py --out-dir covers/ai --thumb-dir covers/ai/thumb --in 169=… …` 缩到标准尺寸，产物留档在 `covers/ai/cover_<tag>.png`（缩略图 `covers/ai/thumb/`）。拓竹 A1 那次的教训：AI 把真机重排成「棚拍摆件」——屏幕 UI、机身姿态、物件摆放都和实拍对不上，被用户一句「这封面不真实」打回；做 AI 版要尽量贴参考帧（保留真实配色、屏幕 UI、摆放角度，别换场景/重打光），否则就是白出一版。
+   - **B. 真帧版**：从交付成片抽 3 张真帧 `ffmpeg -y -v error -ss T -i 成片.mp4 -frames:v 1 covers/final_frames/fXXX.png`——**整机+成品+屏幕**（主角帧，16:9/4:3 满幅 + 竖版横幅）、**手持成品特写**、**开箱瞬间**；底部有章节条时脚本默认保留顶部 1026 行（@1080，章节条从 y=1030 起，避免进度条进封面）。一条命令出四比例 + 320px 缩略图：
+     ```powershell
+     python scripts/real_frame_covers.py --printer covers/final_frames/f6390.png --piece covers/final_frames/f7419.png `
+         --box covers/final_frames/f780.png --line1 "拓竹 A1 开箱" --line2 "从拆箱到打出第一件" --out-dir covers/real
+     ```
+     - 16:9 / 4:3：整机真帧满幅（4:3 居中裁 x=1000；169 按高度放大到 1080 再居中裁 1920），左上两行标题压顶部黑色渐变蒙版；字号 150/140（4:3 为 140/128）、描边 10/9，Noto Sans SC Black（`C:/Windows/Fonts/NotoSansSC-VF.ttf` + `set_variation_by_name('Black')`），第一行白、第二行金 `FFC818`，黑描边 + 高斯阴影。
+     - 9:16 / 3:4：深色标题栏 368 / 348 px（居中两行标题 + 底部 6 px 金线）+ 整机横幅（1080×770 / 1080×540）+「成品｜纸箱」两格（540×770 / 540×540），6 px 分隔。
+     - 可调 `--gold --font --weight --printer-cx --piece-cx --box-cx --clean-h --ratios`；4K 帧（W=3840）自动按宽度缩放坐标。
+   - **落盘与选版**：两版同尺寸同命名，分别留档在 `covers/ai/` 与 `covers/real/`；用户选定一版后把该版四张复制成 `covers/cover_169|43|916|34.png`（`package_delivery.py` 读的就是这组名），另一版留在 `covers/` 子目录并在剪辑报告里记两版 md5。**两版都要**放大验字（`covers/zoom/`）+ 320px 缩略图目检（主标题可读、无错字）。
+   - 只有纯讲解 / 概念 / 剧情类（没有实拍可用）才只出 AI 版。
 
 ## 14. 动效增强版（AI 编导 + ASS 叠加）
 
@@ -755,13 +811,13 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 
 ## 15. 交付后自动更新标题（必须，2026-12-09 用户要求「剪好视频，自动更新标题」；2026-12-20 补：标题文案先问用户）
 
-**标题文案由用户定（2026-12-20 用户要求「每章节标题和视频标题都必须先问我」）**：出封面、定成片名之前，按片子内容拟 2–4 个视频标题候选（短标题 6–10 字，可带副题如「／红楼梦42-43回」，风格见 §13 封面文案规则），连同章节标题整套方案（§11）一起列给用户，用 AskUserQuestion 或文字请用户选/改；**用户确认之前不出封面、不定成片名、不烧章节条**。红楼梦42-43 剪辑者自己拍板了「攒金庆寿，撮土为香／红楼梦42-43回」和 6 章标题（开场·金兰契|母蝗虫|凑份子|凤姐算计|尤氏还钱|宝玉祭金钏），烧完交付后被用户纠正。
+**标题文案由用户定（2026-12-20 用户要求「每章节标题和视频标题都必须先问我」；同日补充「你只需要问我章节和标题名」——只问这两样，不问交付形态/丢弃区间）**：出封面、定成片名之前，按片子内容拟 2–4 个视频标题候选（主标题 6–10 字 + 照例的斜杠回数后缀「／红楼梦N回」，如「凤姐戴绿帽，其假看官瞧／红楼梦44回」，风格见 §13 封面文案规则），连同章节标题整套方案（§11）一起列给用户，用 AskUserQuestion 或文字请用户选/改；**用户确认之前不出封面、不定成片名、不烧章节条**。用户自写主标题照用原话。**视频标题照例是「主标题／红楼梦N回」**（2026-12-20 用户：「标题后面照例是斜杠红楼梦几回」）：成片名 / SRT / 封面文件名用全角 `／`，上传信息.txt 标题行用半角 `/`，封面 = 主标题（两行）+ 顶行小字「红楼梦N回」；N 按实际讲授范围核验。红楼梦44 首次交付只用了用户原话主标题、漏了后缀，用户补充后 `retitle_v1.py` 改名返工（成片/SRT/封面字节未动，无需重烧）。红楼梦42-43 剪辑者自己拍板了「攒金庆寿，撮土为香／红楼梦42-43回」和 6 章标题（开场·金兰契|母蝗虫|凑份子|凤姐算计|尤氏还钱|宝玉祭金钏），烧完交付后被用户纠正。
 
 用户选定后，定剪并验收通过时自动同步更新三处，不等用户再问：
 
 - **成片名**：`主题_核心内容_版本_时长.mp4`（如 `红楼梦34-35_一双旧手帕喜悲笑惧愧_4K_6m38s.mp4`），时长按最终成片取到 0.1s。
 - **范围核验（2026-12-09 用户当场质疑「你确定是32回？」）**：标题/封面里的回数、集数、章节范围必须按**实际讲授范围**核验——以讲师自报的回目（开场 + 逐回）+ 屏幕回目帧为准；前情回顾、「前面两回中」「后文」预告、片尾滚到的下一回都不算覆盖。本次讲座开场 00:59 自报「三十四回」、54:11 自报「三十五回」，32–33 只是前情、36 只在片尾滚动，正确范围是 **34–35 回**，曾误标 32–36（照零散提及扩大范围）导致四张封面和全部文件名返工。
-- **会话标题**（Claude 桌面端）：调用 `mcp__ccd_session_mgmt__set_session_title`（`session_id: "self"`），格式 `主题 + 核心内容 + 紧剪 + 时长`（如「红楼梦34-35 宝玉挨打之后 紧剪 6:38」）。应用自动生成的标题会被直接替换；用户手动改过的标题会先弹确认，如实告知。
+- **会话标题**（Claude 桌面端）：调用 `mcp__ccd_session_mgmt__set_session_title`（`session_id: "self"`），格式 `主题 + 核心内容 + 紧剪 + 时长`（如「红楼梦34-35 宝玉挨打之后 紧剪 6:38」；主题已含回数，不重复「／红楼梦N回」后缀）。应用自动生成的标题会被直接替换；用户手动改过的标题会先弹确认，如实告知。
 - **一致性**：封面主标题、会话标题、成片名三者同一套文案；任何一处改名，其余两处同步改。上传夹不放旧版（新版覆盖同名文件，旧版 md5/字节数记进工程目录 `剪辑报告.md`）；归档/清理按「交付目录」口径。
 - **时机**：定剪、响度、字幕、封面全部验收通过之后，写交付报告之前；报告引用的标题与成片名用同一字符串。
 
@@ -817,7 +873,15 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | **`alimiter` 默认 `latency=false`** | 成片整体滞后 +5.00 ms（`qa_cut_drift.py` 报 lag 5.00 ms），换 `latency=1` 后 0.06 ms | `alimiter=limit=0.8:level=0:latency=1`；封装后必跑 `qa_cut_drift.py`，漂移 >1 个采样点不交付 |
 | **补丁造成重复标点「。。」** | 给 raw 已带句号的句子再追加句号，日志里看不出，抽帧才被肉眼看到 | 定稿前 `srt_lint.py`（0 error 才进 `srt2ass.py`） |
 | **faster-whisper 找不到 cublas64_12.dll** | 短片段升压复听报 `Library cublas64_12.dll is not found or cannot be loaded` | `os.add_dll_directory` + `ctypes.WinDLL` 预载 nvidia/cublas/bin 的 cublasLt64_12/cublas64_12、cudnn64_9；`whisper_words.py` 已内置 |
+| **视频标题漏了「／红楼梦N回」后缀** | 红楼梦44 只用了用户自写的主标题「凤姐戴绿帽，其假看官瞧」交付，用户：「标题后面照例是斜杠红楼梦几回」 | 视频标题照例「主标题／红楼梦N回」（成片名/文件名全角 ／、上传信息标题行半角 /、封面主标题 + 顶行「红楼梦N回」）；改名只动文件名 / 上传信息 / manifest，成片不必重烧（§15） |
 | **章节标题 / 视频标题自己拍板** | 剪辑者按内容拟了 6 章标题和成片名直接烧录、出封面，用户：「每章节标题和视频标题必须先问我再决定」（2026-12-20） | 先拟候选（章节：几章 + 各章标题整套方案；视频标题：2–4 个）→ 用户选定 → 再烧章节条 / 出封面 / 定成片名（§11、§15） |
+| **问得太多** | 拿交付形态/整段丢弃/重拍判据去问用户，用户：「你只需要问我章节和标题名」（2026-12-20） | AskUserQuestion 只问章节标题（整套方案，可带起止时间）+ 视频标题（2–4 候选，可留 Other）；其余按默认口径自己定，报告里说明 |
+| **用户指出字幕错字（同音/近音）** | 红楼梦44 同日三次：cue 2「饿→乐」「杯→悲」、cue 62「出去→出气」；悲/杯 五套 ASR 全部写「杯」，去/气 ASR 听混，独立审校还曾以「共振峰 qù」拒绝「出气」被用户推翻 | **用户母语听感是最终裁判**：照改，不拿 ASR 投票/共振峰反驳；每处 `apply_vN_fixes.py` 最小替换（old 恰好 1 条）→ raw→final 差分 → retime_para → srt_lint → srt2ass → check_ass → 门禁（既有 `cut_nano_final.json`）PASS → 重渲母版（同源同剪辑表字节数相同）→ 烧录/封装 → 16k wav md5 不变即复用门禁 JSON → 改动 cue 抽帧目检 → `package_delivery.py` 覆盖同名上传文件；门禁里列为替换差异（不阻塞），证据写进报告 |
+| **手机 VFR 按帧序号转 CFR**（2026-12-25 拓竹 A1 开箱，用户「感觉有点音画不同步」） | 有口播的 a_heavy 段成片画面比声音晚约 1.2 帧（源 PTS −41 ms）；源片标称 30 fps、avg_frame_rate 30.00，看不出来 | CFR 用 `-vf fps=30` 按时间戳重采样，不按帧序号搬；`vfr_sync_check.py pts --raw` 先量（dev(k)、节奏段、index-identity 错帧数：该片 3369/12077 槽会取错）；槽位 = 时间 × fps 而非原始帧号（§1、§5.1、§6.4） |
+| **成片带 B 帧 + edit list** | `has_b_frames=2`、视频首包 DTS −0.100 s、视频 elst media_time=0.1 s；不读 elst 的播放器画面提前 0.1 s → 音频相对提前 ~79 ms | 所有编码/烧录/封装加 `-bf 0`（`render_split` / `render_cut` / `render_pieces` 已内置）；验收 `has_b_frames=0`、首包 pts=dts、视频 elst media_time=0（§6.4） |
+| **VFR 源片只信 avg_frame_rate** | avg 30.0019 正常，PTS 已漂到 −55 ms（A 段 4:02 起 104 s 走 30.017 fps） | 看 `vfr_sync_check.py pts` 的 dev(k)/节奏段；手机录像帧节奏偶发切换，不是坏包也不是掉帧 |
+| **实拍类只出 AI 棚拍摆件封面（不出真帧版）** | 用户：「这封面不真实」——屏幕内容与摆放都不是实拍；反过来只出真帧版又少了 AI 版可选 | 实拍/开箱/产品类**两版全出**给用户选：AI 版（成片真帧作参考、贴真实配色/UI/摆放）+ 真帧排版版 `real_frame_covers.py`（`covers/ai/` 与 `covers/real/` 留档，§13 第 8 条） |
+| **重建视频链后不重验音频** | CFR 重采样后音频起点 +0.9 ms，限幅峰值采样点变了，TP 从 −3.0 变 −1.9 dBFS | 重建链路后对最终 mp4 重跑 `ebur128=peak=true` + `vfr_sync_check.py audio`（1× 段 ≤1 ms） |
 
 ## 脚本
 
@@ -844,10 +908,10 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `syllable_map.py` | 30 ms 能量条 + Para/Nano 字级时间叠加 + 能量音节团计数，裁决门禁 insert 是真字还是多切（4.3.2） |
 | `quantize_segments.py` | 切点量化到 1/fps 帧网格，冲突合并 |
 | `retime_through_plan.py` | 按量化后的剪辑表逐 cue 重定时（跨界保留，整条在缺口才丢） |
-| `render_split.py` | 帧精确分段渲染：每段 NVENC/PCM + concat + 烧 ASS |
+| `render_split.py` | 帧精确分段渲染：每段 NVENC（`-bf 0`）/PCM + concat + 烧 ASS |
 | `check_ass.py` | SRT/ASS 事件时间一致性，抓毫秒写进厘秒的 bug |
 | `check_frames.py` | 成片帧 vs 源帧 PSNR，验证帧级对齐 |
-| `render_cut.py` | 按 segments.json 切/拼 + 烧 ASS（NVENC 或 CPU） |
+| `render_cut.py` | 按 segments.json 切/拼 + 烧 ASS（NVENC 或 CPU，`-bf 0`） |
 | `srt2ass.py` | SRT → ASS，4K 中文样式 |
 | `srt_lint.py` | 定稿 SRT lint：重复标点、错配标点（`，。`/`。，`/`。？`/`！。` 等）、行首标点（每一行）、空条/空 SRT、重叠、首尾空白（每一行，含末条末行）、半角标点（含 `.`）夹汉字、引号括号配对；0 error 才进 `srt2ass.py`（3.2） |
 | `preview_subs.py` | 把字幕按指定样式烧到真实源帧，出样式预览图（不渲染整片） |
@@ -857,7 +921,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `sample_frames.py` | 按时间批量抽帧（真机审计用） |
 | `tight_windows.py` | 把「保留时间窗」按字幕收成最短区间（跨界 cue 会 WARN） |
 | `build_timeline.py` | 按 seq 拼 基片区间 + 新素材，产出 pieces.json 和整片 SRT |
-| `render_pieces.py` | 多输入任意顺序切开重拼 + 烧 ASS + 逐素材增益 + 总响度 |
+| `render_pieces.py` | 多输入任意顺序切开重拼 + 烧 ASS + 逐素材增益 + 总响度（`-bf 0`） |
 | `normalize_phone.py` | 手机素材转工程规格（CFR、竖屏模糊填充） |
 | `measure_piece_loudness.py` | 逐段测响度并给出到 −14 LUFS 的增益 |
 | `qa_loudness.py` | 成片逐段响度验收 |
@@ -874,6 +938,8 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `effects/qa_frames.py` | 每个动效中点抽帧拼 2×3 接触表（内置 `-copyts`） |
 | `package_delivery.py` | 一条命令打包交付夹：`上传\`（成片 `<stem>_4K_<时长>.mp4` / SRT / 四比例封面 / 上传信息）+ `原始录屏\` 硬链接 + `delivery_manifest.txt`（md5+字节；时长标签自动取整）；先校验全部输入（含 `--stem`/`--tag` 文件名合法性）再落盘，`<base>` 下除 `上传\`/`原始录屏\` 外的任何项、以及两夹里不属于本次的文件或目录（例如过期的旧时长 mp4）默认报错（`--allow-extra` 放行） |
 | `resize_covers.py` | 把验过字的原始封面按 Lanczos 缩到 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 并命名 `covers/cover_169\|43\|916\|34.png`（`--thumb-dir` 出 320px 缩略图；不给 3:4 时顺带删掉上次留下的 `cover_34.png` 及缩略图），供 `package_delivery.py` 使用（§13） |
+| `real_frame_covers.py` | 成片真帧 + 标题排版直接出四比例封面 + 320px 缩略图（真帧版，与 AI 版并列出、给用户选，`--out-dir covers/real`）：169/43 整机真帧满幅 + 左上两行标题（白/金，Noto Sans SC Black，描边+阴影+顶部蒙版），916/34 深色标题栏 + 整机横幅 +「成品｜纸箱」两格；`--clean-h` 裁章节条、4K 帧自动缩放坐标（§13 第 8 条）；与拓竹 A1 交付封面逐字节一致 |
+| `vfr_sync_check.py` | 手机/相机 VFR 音画同步三件套（2026-12-25）：`pts` 原始包 PTS 漂移体检（dev(k)=pts−k/fps、区间直方图、节奏段、异常间隔、index-identity 错帧数 → DRIFT/OK）；`frames` 成片帧 vs 原始「槽时刻最近源帧」64×36 灰度 MAD 比对（按 `cut_plan.json`，全 OK 才 PASS，exit 1 否则）；`audio` 成片音轨 vs 原始音轨逐段 FFT 互相关（shift ms + r，1× 段 ≤2 ms 才 PASS）（§6.4） |
 
 `cutplan.py` / `srt2ass.py` / `retime.py` 用 546 条真实字幕跑过，产出的剪辑表（261 段 / 1102.8s）和字幕校正结果与手工版本逐字节一致。
 `retime_from_cut_asr.py` / `close_sub_gaps.py` / `sub_gap_stats.py` / `qa_cut_drift.py` 用围城6 真实工程回归：重定时 SRT 与成片同源，空隙统计 8.1s、音画漂移 0.06ms。`tighten_energy.py` 用「让Agent监督Agent」回归：382.8→297.8s（170 段），残余 ≥0.4s 空档 0，漂移 0.06ms，`--gaps-out` 只含本轮删除量（86.8s），不把已剪历史空档算进菜单。
@@ -882,6 +948,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 `raw_patched_diff_gate.py` / `cut_asr_timeline_check.py` 用红楼梦38 真实工程回归：raw→patched 审计（`lecture.srt` 494 → `lecture.patched.srt` 490，`--delete 12,391,478,479`）flag 74 条与旧版逐字节一致；成片复听门禁 v5 缺失 16 处 → v6 白名单 9 处（被用户否决）→ v7 零白名单 `--min-missing 1` 文本缺失 0、未覆盖 ASR 字 0、空隙语音 0、词序对调 2、替换差异 255（人工确认均为同音/代词/改写，非缺失）。
 `retime_para.py` 用让Agent剪视频真实工程回归：`lecture.cues.srt` + `chk/deliver_para.json` 输出与交付 `plan/edited_v3.srt` 逐字节一致（48 条，相似度 0.917，765 个时间戳全用上）；`sync_diag_para.py` 在该片验收：首字−条起点中位 +0.080s（p10..p90 +0.080），条起点−停顿结束中位 −0.01s。`sync_diag.py`（Nano 版诊断，留在工程目录）对照：旧 Nano 重定时 SRT 对 Paraformer 的 dS 中位 −0.120s、p10 −1.135、p90 +0.818、极值 −1.801/+1.342。
 `syllable_map.py` / `whisper_words.py` / `srt_lint.py` / `package_delivery.py` / `resize_covers.py`（2026-12-20 新增）回归：`syllable_map.py` 在红楼梦42-43 源片 `asr/paraformer.json`（含 hello / AI 两段 ASCII 串，2218 ts / 2218 units / 2223 chars，unit 模式）逐字对上 `retime_para.para_chars`（2223 字 0 mismatch），窗口 3390.8–3393.3 得「而且做的很得体啊本来这些钱」；`asr/nano.json`（含 ってね，2069 ts，char 模式）2069 字 0 mismatch；`chk/cut_para_final.json`（1969 ts / 1969 units / 1969 chars）报 `1:1` 模式；合成 ASCII-run 样例的 unit / `1:1` / char 模式都把时间正确落到各字；`srt_lint.py` 在 `edited_v3.srt` 报 1 error（cue 39「。。」）、`edited_v5.srt` 0 error 0 warning（`--strict` 也 PASS），空 / 纯空白 SRT 报「空 SRT」FAIL，合成样例抓出「？。」「！。」与第 2 行行首「，」、末条末行尾随空格报 ERROR、「好的.」报半角 `.` 紧贴汉字 WARN（只 1 error + 1 warning），且不误报「？！」「！？」；`package_delivery.py` 在临时目录跑通（四比例封面映射、原始录屏硬链接 samefile、ffprobe 自动时长标签 0m40s、manifest md5、源=目标时跳过不报 SameFileError、夹里有过期文件 / 过期子目录 / base 层多余项都报错而 `--allow-extra` 放行且不进清单、`--stem` 含 `/`/`:`/首尾空格/结尾点与 `--tag` 含 `|` 都在创建目录前拒绝、缺 raw / 封面在落盘前退出、dur_tag 180.5→3m01s）；`resize_covers.py` 四比例输出 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 与 320px 缩略图、缺 3:4 跳过并删掉旧的 `cover_34.png` 及缩略图；两脚本合计 32 项检查全 PASS；`whisper_words.py` 在 GPU 上自动预载 DLL 输出词级时间，48 kHz wav、坏 clips 行、越界区间都在加载模型前报错退出；4.3.1 音频-only 两遍 AAC 预演与「成片 → alimiter 限幅 mp4」链抽出的 16k wav md5 一致（40 s 样本）。
+`vfr_sync_check.py` / `real_frame_covers.py`（2026-12-25 新增）用拓竹 A1 开箱真实工程回归：`vfr_sync_check.py pts` 在 A 段（12077 帧 / 402.5 s，90 kHz tick）报 64.2% 恰 3000 tick、k=7281→7282 长帧 4401 tick（48.9 ms）、k 7298–10377 节奏段 3079 帧 2998.30 tick（30.017 fps）dev +10.6→−47.6 ms、k 10407–11656 回到 3000 tick 但 dev 钉在 −38～−41 ms、k 11669→11670 长帧 4440 tick（49.3 ms）、最大偏差 55.04 ms @ t=344.24 s、index-identity 3369/12077 槽取错帧（最多 1.65 帧）→ DRIFT；B（24188 帧）/ C（35804 帧）最大偏差 10.06 / 10.02 ms、0 槽取错 → OK；`frames` 对交付 v7 mp4 跑 22 段 66 点：64 OK + 2 TIE（b_screen_on k=137、c_mid4 k=109 两处静态画面 MAD 打平）+ 0 MISMATCH → PASS（a_heavy k=88/547/1006 `active=10424/10883/11342 near=+0(−7.7/−7.8/−6.2 ms) best=+0`；旧 v6 同三点 `best −1`），`audio` 1× 段 +0.90 ms（A/C）/ +0.50 ms（B）、r 0.39–0.92，与旧工程脚本逐段一致。`real_frame_covers.py` 用 `covers/final_frames/f6390,f7419,f780.png` 重出 169/43/916/34 四张交付封面和 320px 缩略图，md5 与交付件逐字节一致（03331757…/608d39ab…/c460ba56…/8f8627a0…）。`render_split.py` / `render_cut.py` / `render_pieces.py` 加 `-bf 0` 后 py_compile 通过（真实渲染未重跑）。
 
 ## 交付目录
 
@@ -919,6 +986,8 @@ python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --s
 - [ ] `edited.srt` 条数 = 保留句数，无丢句
 - [ ] 字幕空白已统计（`sub_gap_stats.py`）：有语音空白接近 0，长空档都有解释
 - [ ] 成片与源片音画映射漂移 ≤1 个采样点（`qa_cut_drift.py`）；`alimiter` 带 `latency=1`（默认 false 会滞后 +5 ms）
+- [ ] **VFR 手机/相机源片（或用户报音画不同步）**：`vfr_sync_check.py pts --raw` 量过 PTS 漂移；CFR 用 `-vf fps=30` 按时间戳重采样（不是帧序号）；成片 `frames` 全 OK、`audio` 1× 段 |shift| ≤ 2 ms；`has_b_frames=0`、首包 pts=dts、视频 elst media_time=0（§5.1、§6.4）；重建过视频/音频链后 ebur128 TP 已重测
+- [ ] 封面：实拍/开箱/产品类**两版全出**给用户选——AI 版 `covers/ai/`（Codex + 真帧参考）+ 真帧版 `covers/real/`（`real_frame_covers.py`，底图帧已裁章节条），两版都逐字放大验字 + 320px 缩略图可读；用户选定的一版复制为 `covers/cover_169|43|916|34.png` 交付，另一版留档并在报告记两版 md5；概念/讲解/剧情类可只出 AI 版（§13 第 8 条）
 - [ ] `check_ass.py` 0 mismatch；抽 2–4 帧 + 每个改动过的 cue ≥1 帧确认字幕内容与位置（6.2/6.3）
 - [ ] 定稿 SRT 已过 `srt_lint.py`：0 error（3.2）
 - [ ] **成片复听门禁 PASS（4.3，零白名单）**：`cut_asr_timeline_check.py` exit 0——文本缺失 0（少 1 个字也 FAIL）、未覆盖 ASR 字 0、空隙语音 0；词序对调单列；对上传夹最终 SRT 复跑同样 PASS

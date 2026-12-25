@@ -46,10 +46,12 @@ def main():
     print("segments", len(segs), "tmp", tmp, flush=True)
 
     def vcodec_args():
+        # -bf 0: no B-frames -> first video DTS/PTS = 0 and video elst media_time = 0,
+        # so players that ignore edit lists cannot show the picture 0.1 s early (A/V sync).
         if args.cpu:
-            return ["-c:v", "libx264", "-preset", "veryfast", "-crf", args.crf, "-threads", "8"]
+            return ["-c:v", "libx264", "-preset", "veryfast", "-crf", args.crf, "-threads", "8", "-bf", "0"]
         return ["-c:v", "h264_nvenc", "-preset", args.preset, "-rc", "vbr",
-                "-cq", args.crf, "-b:v", "0", "-maxrate", args.maxrate, "-bufsize", "40M"]
+                "-cq", args.crf, "-b:v", "0", "-maxrate", args.maxrate, "-bufsize", "40M", "-bf", "0"]
 
     def encode_one(i, a, b):
         vid = os.path.join(tmp, "v_%04d.mp4" % i)

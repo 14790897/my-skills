@@ -52,11 +52,11 @@ def main():
         cmd += ["-s", "1280x720"]
     if args.cpu:
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", args.crf,
-                "-threads", "8", "-pix_fmt", "yuv420p"]
+                "-threads", "8", "-pix_fmt", "yuv420p", "-bf", "0"]
     else:
         cmd += ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21",
                 "-b:v", "0", "-maxrate", args.maxrate, "-bufsize", "50M",
-                "-pix_fmt", "yuv420p"]
+                "-pix_fmt", "yuv420p", "-bf", "0"]
     cmd += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", args.out]
 
     print("intervals %d, encoder %s" % (len(segs), "libx264" if args.cpu else "nvenc"))

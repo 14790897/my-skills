@@ -68,10 +68,10 @@ for f in args.inputs:
 cmd += ["-filter_complex_script", filtfile, "-map", vout, "-map", acout]
 if args.cpu:
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", args.crf,
-            "-threads", "8", "-pix_fmt", "yuv420p"]
+            "-threads", "8", "-pix_fmt", "yuv420p", "-bf", "0"]
 else:
     cmd += ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0",
-            "-maxrate", "25M", "-bufsize", "50M", "-pix_fmt", "yuv420p"]
+            "-maxrate", "25M", "-bufsize", "50M", "-pix_fmt", "yuv420p", "-bf", "0"]
 cmd += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", args.out]
 
 print("pieces %d, encoder %s" % (len(pieces), "libx264" if args.cpu else "nvenc"))
