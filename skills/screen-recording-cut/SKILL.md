@@ -13,6 +13,7 @@ description: |
   交付封面按 16:9 / 4:3 / 9:16 三比例各出一张（HyperFrames snapshot + AI 背景），投抖音主页另加 3:4。
   实拍/开箱/产品类封面：AI 版（Codex + 真帧参考）与成片真帧排版版（real_frame_covers.py）两版全出、给用户选（2026-12-25 拓竹 A1：只出 AI 棚拍版被用户否「不真实」）。
   手机 VFR 源片（2026-12-25）：CFR 必须按时间戳重采样（-vf fps=30），不能按帧序号搬（PTS 漂移会让整段画面晚 1–2 帧）；编码/封装统一加 -bf 0 免 edit-list 依赖；vfr_sync_check.py pts|frames|audio 验收音画同步。
+  片尾链接卡（2026-12-27 用户要求）：口播/片中提到的链接一律在片尾以「链接地址 + 二维码 + 怎么用 1–3 步」单独给观众（scripts/end_link_card.py，§16）。
   含踩坑：ASS 厘秒 vs 毫秒导致整片字幕错位、`no_speech_threshold` 过滤掉整段真口播、cue 跨剪辑缺口被丢掉、TaskStop 杀不掉 ffmpeg 孙进程、
   filter_complex 必须解码整条源片所以中途长时间不出帧是正常的、ASS 路径冒号转义、`\b` 对中文无效。
   Triggers: "剪辑", "剪视频", "剪一下", "录屏剪辑", "口播", "识别字幕", "烧字幕", "字幕时间", "ASR",
@@ -25,6 +26,7 @@ description: |
   "SVG 人物", "边栏人物", "剧情人物", "固定形象", "人物叠加", "围城",
   "封面", "三比例封面", "抖音主页封面", "3:4 封面", "真帧封面", "封面不真实", "开箱", "开箱视频",
   "VFR", "时间戳漂移", "PTS", "音画同步",
+  "链接", "二维码", "片尾链接", "链接卡", "扫码", "QR", "怎么去弄", "片尾加链接",
   "screen recording", "cut video", "burn subtitles".
 agent_created: true
 ---
@@ -70,6 +72,7 @@ python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt
 | 7 | 真机展示审计 → 补拍清单 | `重拍清单.md` |
 | 8 | 动效增强版（按需）：AI 编导出方案 → ASS 叠加 → 抽帧验收 | `effects.ass` / 动效版 |
 | 9 | 交付封面（§13）：16:9 / 4:3 / 9:16（抖音主页另加 3:4），ChatGPT 直出或 HyperFrames；**实拍/开箱/产品类按第 8 条 AI 版 + 真帧版两版全出给用户选** | 四张封面 × 两版 |
+| 9.5 | **片尾链接卡（§16，2026-12-27 用户要求）**：口播/片中提到的链接 → 片尾卡：链接地址（可复制）+ 二维码 + 怎么用 1–3 步；`end_link_card.py` 出 4K PNG，烧录 pass 里 `tpad + overlay + apad` 叠加，成片时长顺延卡片秒数 | `plan/endcard_*.png` / 带片尾卡的成片 |
 | 10 | 用户确认标题后自动同步（§15）：会话标题 / 成片名 / 封面主标题同一套文案 | 定稿标题 |
 
 ---
@@ -821,6 +824,26 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - **一致性**：封面主标题、会话标题、成片名三者同一套文案；任何一处改名，其余两处同步改。上传夹不放旧版（新版覆盖同名文件，旧版 md5/字节数记进工程目录 `剪辑报告.md`）；归档/清理按「交付目录」口径。
 - **时机**：定剪、响度、字幕、封面全部验收通过之后，写交付报告之前；报告引用的标题与成片名用同一字符串。
 
+## 16. 片尾链接卡：用户提到的链接 → 片尾「链接 + 二维码 + 怎么用」（2026-12-27 用户要求）
+
+**规则（用户原话）**：「以后要记住我说过的链接都在视频末尾以二维码和链接的形式出现，单独告诉观众怎么去弄」。只要口播、画面或需求里提到一个给观众用的链接（GitHub 仓库、文档、下载页、工具官网…），成片**片尾必须加一张链接卡**：写明链接地址（看得见、可复制）+ 二维码 + 「怎么用」1–3 步，单独告诉观众去哪里、怎么弄。示例：让Agent操作拓竹A1 片尾卡 = 标题「Bambu Printer MCP」+ `https://github.com/DMontgomery40/bambu-printer-mcp` + 大二维码 + 三步（扫码进仓库看 README → 把链接复制给 Agent，说「安装这个 MCP」→ 打印机开局域网+开发者模式，按 README 填 IP/访问码）。
+
+- **链接逐字抄自源片**：从源片帧里（浏览器地址栏 / README / 聊天记录）抄 URL，不凭记忆写；用户没明说具体 URL 时，先核对源片帧（截一帧读地址栏），拿不准就在出卡前把 URL 发给用户确认。卡片上写清仓库/工具名、一句话用途、可复制链接。
+- **出卡**：`python scripts/end_link_card.py --url <URL> --title <工具名> --subtitle <一句话> --steps "第一步|第二步|第三步" --footer <补充/指路> --out plan/endcard_xxx.png --preview plan/endcard_xxx_preview.jpg`。输出 3840×2160 PNG：深绿渐变 + 拓竹绿强调 + 白色二维码卡（左栏：标签 / 标题 / 副标题 / 等宽粗体链接 / 编号步骤；右栏：二维码 + 「扫码打开链接」；底部小字指路「安装演示见 mm:ss 起」）。脚本自动从 4K / 1080p / 720p 三档缩图**回读二维码**（cv2.QRCodeDetector）确认可扫，回读不过直接退出；回读≠真机，有条件用手机再扫一次。二维码 `qrcode`（ERR_CORRECT_M、border=4 静区、整数像素/模块，4K 下 ≥ 18 px/模块；48 字符 URL 约 41 模块 × 24 px）。
+- **版式**：左栏文字宽 ≤ 二维码卡左边 − 80 px，链接/步骤字号自动收缩到一栏内；步骤一条 ≤ 25 字、最多 3 步；卡上没有字幕和章节条（字幕 ASS、章节条 ASS 都停在原时长），卡上文字全部烧死在 PNG 里。
+- **烧录：在烧录 pass 里叠卡，不要单独 concat 卡段**（SPS/PPS/时基不一致会花或音轨断层）：
+
+  ```powershell
+  ffmpeg -y -v warning -i master.mp4 -loop 1 -framerate 30 -i plan/endcard_mcp.png -filter_complex "[0:v]tpad=stop_mode=clone:stop_duration=6[v0];[v0][1:v]overlay=0:0:format=yuv420:enable='gte(t,252.366667)'[vbg];[vbg]ass=plan/dialogue_v1.ass,ass=plan/chapters.ass,format=yuv420p[v];[0:a]loudnorm=I=-14:TP=-1:LRA=11:measured_I=...:linear=true,aresample=48000,apad=pad_dur=6[a]" -map "[v]" -map "[a]" -t 258.366667 -c:v h264_nvenc -preset p5 -rc vbr -cq 21 -b:v 0 -maxrate 25M -bufsize 50M -pix_fmt yuv420p -r 30 -bf 0 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -c:a aac -b:a 192k -movflags +faststart final_subs_vN.mp4
+  ```
+
+  - **`tpad=stop_mode=clone` 必须先加**：overlay 的主输入一 EOF 整条滤镜链就停，不续主画面卡片根本叠不上。tpad 克隆最后一帧 6 s，overlay 用 `enable='gte(t,<原时长>)'` 把卡片盖上去（用 6 位小数，如 `252.366667`）；`format=yuv420` 防 overlay 协商成 rgb。
+  - **`apad=pad_dur=6` 必须配 `-t <总时长>`**：apad 不封顶会一直补静音；`-t` = 原时长 + 卡片秒数（6 位小数），总帧数 = 总时长 × fps（例：7571 + 180 = 7751 帧 = 258.366667 s）。响度 `measured_*` 仍填母版原段实测值（片尾是静音，ebur128 门控不计入 I，实测 I / LRA / TP 不变）；`alimiter=limit=0.8:level=0:latency=1` 封装 pass 照旧。
+  - 字幕 ASS / 章节条 ASS / 交付 SRT **都不加卡片段**（最后事件停在原时长，卡片上无字幕、无章节条）。
+  - 烧后验收：`nb_frames = 原帧数 + 卡片帧数`、`-t` 后的时长对上、卡片中点抽 1 帧 + 从成片缩到 1080p 回读二维码、全解码 0 错误、`ebur128`、`qa_cut_drift.py`。复听门禁：音轨 = 原成片音轨 + 尾部静音，交付 mp4 抽 16k wav 与原预演 wav 比**前缀 md5**（前 N 个采样逐字节一致即可复用 `cut_nano.json`；不一致就对成片重跑 Nano）；`qa_cut_drift.py --segments plan/segments.round3.json` 仍只覆盖原段。
+- **连带更新**：成片变长了 → `package_delivery.py` 自动时长标签（如 `_4K_4m18s.mp4`；旧时长 mp4 先清出 `上传\`）、会话标题、`上传信息.txt`（写明片尾有链接卡：链接 + 二维码 + 怎么用）、`剪辑报告.md`、记忆。
+- 回归：2026-12-27 让Agent操作拓竹A1 首次实装（`end_link_card.py` 出 `plan/endcard_mcp.png`，二维码 41 模块 × 24 px，4K / 1080p / 720p 回读全 OK；burn pass 叠加 7571 → 7751 帧 = 4:18.37；片尾 6 s 静音，前缀音频 md5 与原预演一致）。
+
 ## 踩坑清单
 
 | 坑 | 表现 | 解法 |
@@ -922,6 +945,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `tight_windows.py` | 把「保留时间窗」按字幕收成最短区间（跨界 cue 会 WARN） |
 | `build_timeline.py` | 按 seq 拼 基片区间 + 新素材，产出 pieces.json 和整片 SRT |
 | `render_pieces.py` | 多输入任意顺序切开重拼 + 烧 ASS + 逐素材增益 + 总响度（`-bf 0`） |
+| `end_link_card.py` | 片尾链接卡（§16，2026-12-27 新增）：`--url` + `--title` + `--subtitle` + `--steps "a|b|c"` + `--footer` → 3840×2160 PNG（标题 / 可复制链接 / 二维码 / 怎么用），自动 4K·1080p·720p 回读二维码自检（cv2），`--clip` 可出静音卡段（整段烧录用 §16 的 tpad+overlay+apad，不要 concat） |
 | `normalize_phone.py` | 手机素材转工程规格（CFR、竖屏模糊填充） |
 | `measure_piece_loudness.py` | 逐段测响度并给出到 −14 LUFS 的增益 |
 | `qa_loudness.py` | 成片逐段响度验收 |
@@ -995,6 +1019,7 @@ python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --s
 - [ ] **字幕同步验收（4.2.6）**：`sync_diag_para.py` 跑过——首字−条起点中位 ≈ +0.08s（p10/p90 贴近中位）、条起点−停顿结束中位 ≈ 0；重定时用的是 `retime_para.py`（Paraformer 时间）而不是 Nano 时间
 - [ ] 只改字幕重烧后：成片 16k 音轨 md5 与上一版一致（复用 `cut_nano.json`）或已重跑 Nano；音轨 md5 记进剪辑报告
 - [ ] 首帧/尾帧不黑、字幕居中且不挡关键 UI
+- [ ] **口播/片中提到的链接已做成片尾链接卡（§16）**：链接地址（逐字抄自源片）+ 二维码 + 怎么用 1–3 步；二维码从成片帧（4K 与 1080p）回读通过；成片时长已含卡片段，时长标签 / 会话标题 / 上传信息 / 报告已随之更新
 - [ ] 补拍清单是按"真机展示"判的，不是按文字裁切
 - [ ] 紧剪成片残余空档：−35dB 下 **≥0.4s 为 0**（≥0.3s 允许几处，最长 ≤0.35s）
 - [ ] 加回菜单按最终时间轴重算，每轮被删区间有 `round` 标记
