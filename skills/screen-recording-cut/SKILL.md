@@ -16,6 +16,7 @@ description: |
   片尾链接卡（2026-12-27 用户要求）：口播/片中提到的链接一律在片尾以「链接地址 + 二维码 + 怎么用 1–3 步」单独给观众（scripts/end_link_card.py，§16）。
   音画同源（2026-12-27 用户纠正）：带摄像头画中画的口播录屏不得把口播画面换成源片别处的 B-roll——每段画面必须是该段语音在源片同一时刻的画面（v == a，右下角人物口型对得上）；源片自己的屏幕内容（搜索框/聊天记录）就是对应画面，不要替它换；交付前逐帧校验 offset 0 最优（含 PiP 裁图，§4.4）。
   隐私打码与 OCR 回扫（2026-12-28）：用户要求给手机号 / 工号 / 账号等打码时走 §17——遮挡做在源片阶段（整幅不透明 drawbox，滑出半截的残字/过渡帧 OCR 读不出，必须留整条版式余量）→ `src_redacted.mp4` → 打码后全帧 OCR 回扫门禁（`verify_redaction.py`：敏感窗口 kept 帧 missing 0 + PHONE/ID 命中 0 + 同行合框 0 命中才 PASS）。OCR 首选 **rapidocr 3.10.1 + PP-OCRv6 small ONNX**（CPU，5 进程 × 2 线程，独立 venv；`ocr_engine.py` / `ocr_dense.py`）；旧栈 rapidocr_onnxruntime（PP-OCRv4）仅回退；VLM 会编造号码，绝不可当门禁。
+  素材朝向（2026-12-30 用户定「记住所有都是正对观看者」）：任何成片 / 封面 / 抽帧里每段素材一律按拍摄时的自然正向**正对观众**（俯拍桌面时手从画面下方伸入、物体上印刷文字正向可读、同片多段同向）；rotation / display matrix 元数据可能是错的（PCB 共地 rotation=90、换个电池 rotation=−90 两例），用 `-noautorotate` 存储帧验真实朝向（手臂方向 + 多个印刷文字 + 与另一段同向 + `orient_sweep.py` 全时间线扫描）；存储帧是原生横屏就 1920×1080 满幅，别造竖窗 / 模糊底（§1 素材朝向核对）。
   含踩坑：ASS 厘秒 vs 毫秒导致整片字幕错位、`no_speech_threshold` 过滤掉整段真口播、cue 跨剪辑缺口被丢掉、TaskStop 杀不掉 ffmpeg 孙进程、
   filter_complex 必须解码整条源片所以中途长时间不出帧是正常的、ASS 路径冒号转义、`\b` 对中文无效。
   Triggers: "剪辑", "剪视频", "剪一下", "录屏剪辑", "口播", "识别字幕", "烧字幕", "字幕时间", "ASR",
@@ -28,6 +29,7 @@ description: |
   "SVG 人物", "边栏人物", "剧情人物", "固定形象", "人物叠加", "围城",
   "封面", "三比例封面", "抖音主页封面", "3:4 封面", "真帧封面", "封面不真实", "开箱", "开箱视频",
   "VFR", "时间戳漂移", "PTS", "音画同步", "音画同源", "口型", "画中画", "声音对不上", "音画解耦",
+  "朝向", "旋转", "rotation", "正对", "正对我", "正对观看者", "正对观众", "侧着", "侧倒", "转过来", "autorotate", "displaymatrix", "竖窗", "手机素材朝向",
   "链接", "二维码", "片尾链接", "链接卡", "扫码", "QR", "怎么去弄", "片尾加链接",
   "打码", "打马赛克", "手机号", "手机号打码", "工号", "隐私", "脱敏", "遮挡", "个人信息",
   "OCR", "ocr", "rapidocr", "PP-OCRv6", "回扫", "打码回扫", "ocr_dense", "verify_redaction",
@@ -63,7 +65,7 @@ python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt
 | 步 | 做什么 | 产物 |
 |---|---|---|
 | 0 | **先起 ASR**（后台跑 Fun-ASR-Nano，等待期间并行做素材勘察/抽帧） | `nano.json` / `lecture.srt` |
-| 1 | 素材核对（手机/相机 VFR 先跑 `vfr_sync_check.py pts` 量 PTS 漂移，§6.4） | 时长/分辨率/帧率/音轨/PTS 偏差 |
+| 1 | 素材核对（手机/相机：`-noautorotate` 存储帧验朝向「正对观看者」§1；VFR 先跑 `vfr_sync_check.py pts` 量 PTS 漂移 §6.4） | 时长/分辨率/帧率/音轨/PTS 偏差/真实朝向 |
 | 1.5 | **隐私打码 + OCR 回扫（§17，用户要求给手机号 / 工号 / 账号等打码时）**：敏感窗口全帧 OCR 定位 → 定遮挡框（整幅不透明、宁多勿漏，滑出残字 / 过渡帧留整条版式余量）→ `render_redaction.py` 重渲 `src_redacted.mp4` → 打码后全帧 OCR 回扫门禁（零命中、缺失 0 才 PASS） | `plan/redact_plan.json` / `src_redacted.mp4` / `redact/verify_report.txt` |
 | 2 | ASR 识别字幕（**Fun-ASR-Nano-2512 必须首选**；Paraformer+热词 / Whisper 仅备选；**不单独跑 VAD**） | `lecture.srt` |
 | 3 | 术语 + 口误 + 他/她指代纠错（三轮 + 独立审校）→ **raw→patched 差分门禁（3.2）** | `lecture.patched.srt` |
@@ -97,6 +99,24 @@ python scripts/vfr_sync_check.py pts --raw input.mp4
 ```
 
 标称 30 fps（`r_frame_rate=30/1`、相机 tag `capture.fps=30`、`avg_frame_rate` 30.00）**不代表** PTS 落在 k/30 网格上。实测红米 K80 的 HEVC 1080p 素材（90 kHz tick 逐帧 stts）：前 4 分钟 90% 恰为 3000 tick（另有 ±150 tick 抖动对抵消）；**4:02.75（k=7282）一帧拉长到 48.9 ms 后，接下来 3109 帧走 2998/2999 tick/帧（33.311 ms ≈ 30.017 fps）**，104 s 累计 −48 ms；随后回到 3000 tick/帧但相位不归零、停在 −41.16 ms（有口播的 a_heavy 段正落在这一段），最低 −55.0 ms。脚本末尾的 `index-identity test` 直接给出「按帧序号搬会错多少帧」：该片 12077 槽中 3369 槽会取错源帧（最多 1.65 帧）；同机同设置的 B、C 两段 0 槽、判定 OK。峰谷 ±10 ms 以内的单帧抖动（B/C 有）仍在半帧带内，序号搬运碰巧同帧，但转换一律用时间戳法（§5.1）。
+
+**素材朝向核对（必做，2026-12-30 用户定「记住所有都是正对观看者」）**：
+
+用户对方向只有一条要求：**所有素材一律正对观看者**。成片画布可以横可以竖，但画面里的世界必须是拍摄时的自然视角：俯拍时上远下近、人的手臂 / 身体从画面下方伸入、物体上印刷文字（电池标签、logo、丝印、屏幕 UI）正向可读、同一片里多段素材同向。素材侧躺 / 倒立 / 被自动旋转 90° 都算错。
+
+- **rotation / display matrix 元数据可能是错的**（两例同一坑）：2026-12-27 PCB 共地片 A 段带 rotation=90、2026-12-30 换个电池拆机片 A 段带 rotation=−90——两段**存储帧本来都是自然横屏**，ffmpeg / 播放器默认 autorotate 反而把场景转侧 90°，结果竖屏成片、横屏「居中竖窗 + 模糊底」成片都被用户退回：「横屏的 不要竖屏」「正对我」「正常人看电脑视频难道要侧着头」「要正对我」「记住所有都是正对观看者」。
+- **方向以存储帧为准**，`ffprobe` 的 rotation / side data 只作参考：
+
+```powershell
+ffprobe -v error -select_streams v:0 -show_entries stream=width,height:stream_side_data=rotation -of default=nw=1 raw.mp4
+ffmpeg -y -v error -noautorotate -ss 30 -i raw.mp4 -frames:v 1 -vf scale=320:-2 orient_stored_30.jpg   # 存储帧（真实朝向）
+ffmpeg -y -v error -ss 30 -i raw.mp4 -frames:v 1 -vf scale=-2:320 orient_auto_30.jpg                    # 自动旋转后（对照）
+```
+
+- **四样一起看，别只信单个文字**：① 人的手臂 / 身体从哪边进 ② **多个**实物印刷文字读向（电池标签、机身 logo、桌上显示器时钟…）③ 与同场景另一段素材是否同向 ④ 全时间线扫描确认无中途翻转（`scripts/orient_sweep.py`：每 30 s 一帧 + 每个保留片段中点一帧，出带标签接触表逐张看）。换个电池里手机侧躺在桌上，realme 开机 logo 在 autorotate 竖帧里恰好正立，据此把 A 误判成竖拍；看手臂从下方进入 + 电池「艾比克 BLP887 充电限制电压 4.40V CE」+ 显示器时钟「21:07」正向才定案。
+- **判出元数据错** → CFR 重建（§5.1 命令）与之后所有读取一律 `-noautorotate`；存储帧是原生横屏 → 成片各段都按 1920×1080 原生满幅渲染（两端都不加滤镜、不裁、不旋转、无窗口 / 模糊底）；存储帧确实是竖拍时才做竖窗 / 模糊底填充。
+- **用户说「横屏」「正对我」「正对观看者」时**先怀疑素材朝向判错了，而不是换画布 / 加窗。方向被否一次后要重新验证素材真实朝向，别只改画布。只换画面布景时音频链可逐字节不变（母版音频 md5 相同就复用同一份门禁 JSON），但响度 / 漂移 / 复听门禁 / VFR 帧映射仍要在新成片上重测。
+- **封面真帧、抽帧验收图**也从自然朝向的源帧取（不要从 autorotate 的侧倒画面裁）；交付前抽帧（含用户截图时刻）逐张目检每段画面正向。
 
 ## 2. 字幕识别（Fun-ASR-Nano-2512 必须首选；Paraformer/Whisper 仅备选）
 
@@ -453,6 +473,7 @@ ffmpeg -y -v error -i raw.mp4 -vf fps=30 -c:v h264_nvenc -preset p5 -rc vbr -cq 
 ```
 
 - **`-vf fps=30`（默认 round=near）**：输出槽 k 取时间上离 k/30 最近的源帧 —— 这是 VFR 源唯一正确的 CFR 化。**不要**「第 m 源帧 → 第 m 帧」的序号搬运（`-fps_mode cfr -r 30` 这类旧写法）：源 PTS 一旦漂移，整段画面会平移 1–2 帧（实测 A 段 a_heavy 源 PTS −41 ms，成片画面晚约 1.2 帧，用户直接听出「感觉有点音画不同步」）。
+- **rotation 元数据可能是错的（§1 素材朝向核对）**：判出元数据错后，上面这条 CFR 命令和之后所有读取一律加 `-noautorotate`（放在 `-i` 之前），否则 ffmpeg 按错误方向把画面转侧 90°；60fps VFR 源还要在 `fps=30` 前加 `setpts=PTS+0.008333/TB,`（半帧偏移取最近源帧，2026-12-30 实测；§6.4）。
 - 渲染器的「帧号」从此指 **CFR 源的时间槽位**（= 墙钟秒 × 30），源片 ASR 时间轴才能直接映射。原片 VFR 时不能拿原始包序号当槽位：原始第 m 帧的真实时刻是 `pts[m]`，不是 m/30。
 - 转完核对帧数 = round(时长 × fps)（A 段 12077 包 → CFR 12076 帧）；音频流拷贝后起始偏移 ≤1 ms 属正常（实测 +0.5～+0.9 ms）。
 - **编码/烧录/封装统一加 `-bf 0`**（NVENC、libx264 都认）：`render_split.py` / `render_cut.py` / `render_pieces.py` 已内置。有 B 帧时视频首包 DTS = −0.100 s、视频 elst media_time = 0.1 s；读 edit list 的播放器会裁掉，不读的播放器画面提前 0.1 s（音频 elst 只有 ~21 ms AAC priming）→ 音频相对提前 ~79 ms。`-bf 0` 后首包 DTS=PTS=0、视频 elst media_time=0，不依赖播放器行为。
@@ -531,7 +552,7 @@ python scripts/check_ass.py --srt plan/edited.srt --ass plan/edited.ass
 
 ### 6.3 抽帧验证（烧字幕必做）
 
-在成片里选 2–4 个有字幕的时刻抽帧，逐张确认：字幕内容对得上该时刻的口播、位置居中不挡关键 UI、没有叠字/截断。**凡是改过字幕重烧的版本，每个改动过的 cue 至少抽 1 帧**（红楼梦38 v7 改了 27 条 → 抽 13 帧覆盖全部修改点 + 开头/结尾/章节条），只看旧位置会漏掉新烧坏的字幕。3–4 行字幕的 cue（长句）重点看最后一行没有压到章节条。
+在成片里选 2–4 个有字幕的时刻抽帧，逐张确认：字幕内容对得上该时刻的口播、位置居中不挡关键 UI、没有叠字/截断；**同时核对素材朝向**（§1 素材朝向核对）——每段画面都是自然正向正对观众（手从下方进入、实物文字正向可读），没有侧躺 / 倒立 / 被自动旋转 90°。**凡是改过字幕重烧的版本，每个改动过的 cue 至少抽 1 帧**（红楼梦38 v7 改了 27 条 → 抽 13 帧覆盖全部修改点 + 开头/结尾/章节条），只看旧位置会漏掉新烧坏的字幕。3–4 行字幕的 cue（长句）重点看最后一行没有压到章节条。
 
 ```powershell
 ffmpeg -y -v error -ss 126.5 -i out.mp4 -frames:v 1 -vf scale=1600:-1 check.png
@@ -1000,6 +1021,8 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | **rapidocr 3.x 参数传字符串** | `TypeError`（OCRVersion / ModelType / LangDet 要求 Enum） | 传 `OCRVersion.PPOCRV6` / `ModelType.SMALL` / `LangDet.CH` / `LangRec.CH`；`ocr_engine.py` 已封装 |
 | **OCR 跑在系统 Python 上** | `rapidocr` 3.x 不在系统环境 → 静默回退旧栈（PP-OCRv4），结果差还不报错 | OCR 用独立 venv（`调研/venv_ocr\Scripts\python.exe`）跑；看 done 行 `eng=v6small`（§17.1） |
 | **多进程 OCR 主循环收尾竞态** | worker 发完 done 消息进程还在 → 旧 `is_alive()` 过滤后 `q.get()` 单 worker 永久阻塞，没有 DONE 行 | 按 `done` 计数 + `q.get(timeout=1.0)`，`Empty` 且 `not running and not todo` 才 break（`ocr_dense.py` 已修） |
+| **rotation 元数据错 → autorotate 把自然画面转侧 90°**（2026-12-27 PCB 共地 rotation=90；2026-12-30 换个电池 A rotation=−90） | 按元数据自动旋转后桌面 / 人侧躺（竖屏成片、横屏竖窗成片里电池标签文字侧着）；用户「横屏的 不要竖屏」「正对我」「正常人看电脑视频难道要侧着头」「要正对我」「记住所有都是正对观看者」 | 以 `-noautorotate` 存储帧为准：`ffmpeg -noautorotate -ss T -i raw -frames:v 1` 抽帧并与 autorotate 并排看；手臂从哪边进 + 多个实物印刷文字 + 与另一段同向 + `orient_sweep.py` 全时间线扫描。元数据错 → CFR 重建与读取一律 `-noautorotate`，原生横屏就满幅，不造竖窗（§1） |
+| **信单个 logo / 文字判朝向、或造竖窗凑横画布** | 手机侧躺在桌上时 realme 开机 logo 在 autorotate 竖帧里恰好正立 → 误判素材是竖拍，做成竖屏 / 居中竖窗 + 模糊底，用户仍嫌侧着 | 朝向按「正对观看者」判（手自下进入、桌面俯拍上远下近、多个标签正向）；存储帧是原生横屏 → 两段都 1920×1080 满幅；「正对我」/「正对观看者」≠「把竖屏物摆进横画布」（§1、§6.3） |
 
 ## 脚本
 
@@ -1065,6 +1088,7 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `resize_covers.py` | 把验过字的原始封面按 Lanczos 缩到 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 并命名 `covers/cover_169\|43\|916\|34.png`（`--thumb-dir` 出 320px 缩略图；不给 3:4 时顺带删掉上次留下的 `cover_34.png` 及缩略图），供 `package_delivery.py` 使用（§13） |
 | `real_frame_covers.py` | 成片真帧 + 标题排版直接出四比例封面 + 320px 缩略图（真帧版，与 AI 版并列出、给用户选，`--out-dir covers/real`）：169/43 整机真帧满幅 + 左上两行标题（白/金，Noto Sans SC Black，描边+阴影+顶部蒙版），916/34 深色标题栏 + 整机横幅 +「成品｜纸箱」两格；`--clean-h` 裁章节条、4K 帧自动缩放坐标（§13 第 8 条）；与拓竹 A1 交付封面逐字节一致 |
 | `vfr_sync_check.py` | 手机/相机 VFR 音画同步三件套（2026-12-25）：`pts` 原始包 PTS 漂移体检（dev(k)=pts−k/fps、区间直方图、节奏段、异常间隔、index-identity 错帧数 → DRIFT/OK）；`frames` 成片帧 vs 原始「槽时刻最近源帧」64×36 灰度 MAD 比对（按 `cut_plan.json`，全 OK 才 PASS，exit 1 否则）；`audio` 成片音轨 vs 原始音轨逐段 FFT 互相关（shift ms + r，1× 段 ≤2 ms 才 PASS）（§6.4） |
+| `orient_sweep.py` | 素材朝向扫描（§1，2026-12-30 新增）：`--raw --plan --outdir --mode pieces\|timeline\|both --total 秒`；用 `-noautorotate` 读存储帧，按剪辑 plan（`pieces[]` 的 `src/f0/N`）每片段中点一帧 + 全片每 30 s 一帧，出带标签接触表 `sheet_pieces_XX.jpg` / `sheet_timeline_XX.jpg`（`pieces_pcNNN.jpg` / `timeline_tlNNNN.jpg` 单帧留存），用来确认全时间线都是自然正向、没有中途翻转 |
 
 `cutplan.py` / `srt2ass.py` / `retime.py` 用 546 条真实字幕跑过，产出的剪辑表（261 段 / 1102.8s）和字幕校正结果与手工版本逐字节一致。
 `retime_from_cut_asr.py` / `close_sub_gaps.py` / `sub_gap_stats.py` / `qa_cut_drift.py` 用围城6 真实工程回归：重定时 SRT 与成片同源，空隙统计 8.1s、音画漂移 0.06ms。`tighten_energy.py` 用「让Agent监督Agent」回归：382.8→297.8s（170 段），残余 ≥0.4s 空档 0，漂移 0.06ms，`--gaps-out` 只含本轮删除量（86.8s），不把已剪历史空档算进菜单。
@@ -1113,6 +1137,7 @@ python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --s
 - [ ] 字幕空白已统计（`sub_gap_stats.py`）：有语音空白接近 0，长空档都有解释
 - [ ] 成片与源片音画映射漂移 ≤1 个采样点（`qa_cut_drift.py`）；`alimiter` 带 `latency=1`（默认 false 会滞后 +5 ms）
 - [ ] **VFR 手机/相机源片（或用户报音画不同步）**：`vfr_sync_check.py pts --raw` 量过 PTS 漂移；CFR 用 `-vf fps=30` 按时间戳重采样（不是帧序号）；成片 `frames` 全 OK、`audio` 1× 段 |shift| ≤ 2 ms；`has_b_frames=0`、首包 pts=dts、视频 elst media_time=0（§5.1、§6.4）；重建过视频/音频链后 ebur128 TP 已重测
+- [ ] **素材朝向已核对（§1，用户定「所有都是正对观看者」）**：每段原始素材用 `-noautorotate` 存储帧验过自然正向（手臂/身体朝向 + 多个印刷文字 + 多段同向 + 全时间线扫描）；rotation 元数据只作参考；原生横屏用满幅、无侧倒 / 竖窗 / 模糊底；成片抽帧（含用户截图时刻）目检每段画面正对观众
 - [ ] 封面：实拍/开箱/产品类**两版全出**给用户选——AI 版 `covers/ai/`（Codex + 真帧参考）+ 真帧版 `covers/real/`（`real_frame_covers.py`，底图帧已裁章节条），两版都逐字放大验字 + 320px 缩略图可读；用户选定的一版复制为 `covers/cover_169|43|916|34.png` 交付，另一版留档并在报告记两版 md5；概念/讲解/剧情类可只出 AI 版（§13 第 8 条）
 - [ ] `check_ass.py` 0 mismatch；抽 2–4 帧 + 每个改动过的 cue ≥1 帧确认字幕内容与位置（6.2/6.3）
 - [ ] 定稿 SRT 已过 `srt_lint.py`：0 error（3.2）
