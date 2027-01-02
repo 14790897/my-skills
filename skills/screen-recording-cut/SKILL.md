@@ -17,6 +17,7 @@ description: |
   音画同源（2026-12-27 用户纠正）：带摄像头画中画的口播录屏不得把口播画面换成源片别处的 B-roll——每段画面必须是该段语音在源片同一时刻的画面（v == a，右下角人物口型对得上）；源片自己的屏幕内容（搜索框/聊天记录）就是对应画面，不要替它换；交付前逐帧校验 offset 0 最优（含 PiP 裁图，§4.4）。
   隐私打码与 OCR 回扫（2026-12-28）：用户要求给手机号 / 工号 / 账号等打码时走 §17——遮挡做在源片阶段（整幅不透明 drawbox，滑出半截的残字/过渡帧 OCR 读不出，必须留整条版式余量）→ `src_redacted.mp4` → 打码后全帧 OCR 回扫门禁（`verify_redaction.py`：敏感窗口 kept 帧 missing 0 + PHONE/ID 命中 0 + 同行合框 0 命中才 PASS）。OCR 首选 **rapidocr 3.10.1 + PP-OCRv6 small ONNX**（CPU，5 进程 × 2 线程，独立 venv；`ocr_engine.py` / `ocr_dense.py`）；旧栈 rapidocr_onnxruntime（PP-OCRv4）仅回退；VLM 会编造号码，绝不可当门禁。
   素材朝向（2026-12-30 用户定「记住所有都是正对观看者」）：任何成片 / 封面 / 抽帧里每段素材一律按拍摄时的自然正向**正对观众**（俯拍桌面时手从画面下方伸入、物体上印刷文字正向可读、同片多段同向）；rotation / display matrix 元数据可能是错的（PCB 共地 rotation=90、换个电池 rotation=−90 两例），用 `-noautorotate` 存储帧验真实朝向（手臂方向 + 多个印刷文字 + 与另一段同向 + `orient_sweep.py` 全时间线扫描）；存储帧是原生横屏就 1920×1080 满幅，别造竖窗 / 模糊底（§1 素材朝向核对）。
+  二轮紧剪与字幕同步验收（2027-01-02 用户连续纠偏）：空档验收看声音 50ms RMS 停顿、不看字幕间隙（前条字幕会盖住停顿）；tighten_energy 先过底噪分位自测；打字声（峰值 −8～−15dB）能量与 fsmn-vad 都切不掉，且 Paraformer 会把键盘连击幻觉成假字——禁用 Paraformer 复核删段补回，走字幕子簇跨度保留 cut_nonspeech_by_subs.py（§4.2.7）；字幕偏晚验收用独立短窗 Nano CTC 跑 sync_diag_para.py --ctc-json ... --gate（retime_para 同源的 first-char-start 是自证指标；retime_para 已加局部窗口约束与零重叠兜底）；紧剪后加反向保留门禁 check_keep_coverage.py（§4.3）。
   含踩坑：ASS 厘秒 vs 毫秒导致整片字幕错位、`no_speech_threshold` 过滤掉整段真口播、cue 跨剪辑缺口被丢掉、TaskStop 杀不掉 ffmpeg 孙进程、
   filter_complex 必须解码整条源片所以中途长时间不出帧是正常的、ASS 路径冒号转义、`\b` 对中文无效。
   Triggers: "剪辑", "剪视频", "剪一下", "录屏剪辑", "口播", "识别字幕", "烧字幕", "字幕时间", "ASR",
@@ -24,6 +25,7 @@ description: |
   "剪辑报告", "补拍", "重拍", "要不要重录", "视频太长", "空白时间", "紧凑版", "口播剪到最短",
   "补回", "漏字", "漏听", "完整性", "少了一句", "听漏", "字幕居中", "居中对齐", "字幕偏移", "音画不同步", "帧精确",
   "字幕对不上", "空隙太大", "空的间隔", "空档太大", "还能再紧", "剪得不够紧", "字幕空隙", "重定时", "重识别", "二轮紧剪", "再紧一点",
+  "键盘声", "打字声", "键盘打字录进去", "没说话的地方", "字幕偏晚", "字幕晚了", "字幕错位", "空档大",
   "字幕校对", "校对", "复听", "复听门禁", "时间轴", "时间轴缺失", "漏了", "口吃", "词序对调", "cut_asr_timeline_check", "raw_patched_diff_gate",
   "进度条", "章节进度条", "chapter bar", "底部进度条",
   "SVG 人物", "边栏人物", "剧情人物", "固定形象", "人物叠加", "围城",
@@ -66,12 +68,12 @@ python scripts/nano_transcribe.py --src asr/source_16k.wav --out nano.json --srt
 |---|---|---|
 | 0 | **先起 ASR**（后台跑 Fun-ASR-Nano，等待期间并行做素材勘察/抽帧） | `nano.json` / `lecture.srt` |
 | 1 | 素材核对（手机/相机：`-noautorotate` 存储帧验朝向「正对观看者」§1；VFR 先跑 `vfr_sync_check.py pts` 量 PTS 漂移 §6.4） | 时长/分辨率/帧率/音轨/PTS 偏差/真实朝向 |
-| 1.5 | **隐私打码 + OCR 回扫（§17，用户要求给手机号 / 工号 / 账号等打码时）**：敏感窗口全帧 OCR 定位 → 定遮挡框（整幅不透明、宁多勿漏，滑出残字 / 过渡帧留整条版式余量）→ `render_redaction.py` 重渲 `src_redacted.mp4` → 打码后全帧 OCR 回扫门禁（零命中、缺失 0 才 PASS） | `plan/redact_plan.json` / `src_redacted.mp4` / `redact/verify_report.txt` |
+| 1.5 | **隐私打码 + OCR 回扫（§17，手机号 / 工号 / 账号 / 关键词句 / 人名 / 坐标等）**：敏感窗口 OCR 定位（大批量先 `extract_verify_frames.py` 一次抽 JPG 再 OCR）→ 定遮挡框（`t=fill` 不透明、底色随背景色、宁多勿漏留版式余量）→ `render_redaction.py` 重渲 `src_redacted.mp4` → 打码后像素 OCR 回扫门禁（`verify_redaction.py` 支持手机号或 `--target-words` / `--target-regex`，`missing=0` + 单框/同行合框全 0 + `--expect-eng v6small` 才 PASS） | `plan/redact_plan.json` / `src_redacted.mp4` / `redact/verify_report.txt` |
 | 2 | ASR 识别字幕（**Fun-ASR-Nano-2512 必须首选**；Paraformer+热词 / Whisper 仅备选；**不单独跑 VAD**） | `lecture.srt` |
 | 3 | 术语 + 口误 + 他/她指代纠错（三轮 + 独立审校）→ **raw→patched 差分门禁（3.2）** | `lecture.patched.srt` |
 | 4 | 按口播生成剪辑表 | `segments.json` / `edited.srt` |
 | 4.5 | 词级完整性审计 → 补回（4.1） | `audit_words.json` / 加回区间 |
-| 4.6 | 二轮紧剪：50ms RMS 能量紧剪（4.2.2）→ 再剪 → FunASR 重识别 → 字幕重定时（4.2）；不跑独立 VAD | `segments.round3.json` / 重定时 SRT |
+| 4.6 | 二轮紧剪：先测底噪再跑 50ms RMS 能量紧剪（4.2.2，阈值高于底噪；验收看声音停顿 ≥0.4s=0，不看字幕间隙）；有键盘打字声走字幕子簇跨度保留（4.2.7）；再剪 → FunASR 重识别 → 字幕平移（4.2.4 只删非口播间隙首选 `map_srt_through_plan.py` 或 `retime_para`）→ 独立 CTC 同步门禁 + 反向保留门禁；不跑独立 VAD | `segments.round3.json` / 重定时 SRT |
 | 4.8 | **问用户定标题**（§11 / §15）：章节标题（分几章 + 各章名整套方案）与视频标题（2–4 个候选）先拟给用户选，用户确认后才烧章节条 / 出封面 / 定成片名 | 用户确认的标题 |
 | 5 | 定稿字幕 `srt_lint.py`（0 error）+ 帧精确分段渲染 + 烧字幕（**先做 4.3.1 门禁预演**：最终音频链只处理音频 → Nano → 字幕定稿，再一次性烧录） | `xxx.mp4` |
 | 5.5 | **成片复听门禁（4.3，硬门槛，零白名单）**：成片音轨重跑 Fun-ASR-Nano → 对照字幕查缺失/时间轴 → PASS 才可交付；烧后 16k wav md5 与 4.3.1 预演一致可复用同一份 Nano JSON；insert 字按 4.3.2 裁决 | `cut_nano.json` / `cut_timeline_check.txt` |
@@ -308,7 +310,8 @@ python scripts/tighten_energy.py --plan plan/segments.<current>.json --wav cut_c
 - `--gaps-out` 只列本轮新删的真空（按旧剪辑表拆成源时间片段：跨旧剪辑边界会有多行、`insert_at_out` 相同），插入点是新成片时间；时间轴变了，旧菜单作废，必须重算。
 - 时间轴再变一次，旧加回菜单的插入点又作废：新菜单把每轮被删区间分别记录下来（`round` 列），插入点按新 keep 区间重算，不要直接沿用旧 CSV。
 - 实测（让Agent监督Agent，382.8s）：能量口径收回 84.9s → 297.8s，残余 **≥0.4s 空档 0 处**（≥0.3s 仅 3 处 0.9s）。
-- 阈值不要低于 −30dB（会把轻声/气声当静音），−35dB 配 0.12s 边距实测不咬字头。
+- **先测底噪再选 `--thr-db`（2027-01-02 教训）**：`tighten_energy.py` 现在每次打印本片 50ms RMS 的 `p10/p20/p30` 分贝分位，并在 `--thr-db` 低于 `p20` 时输出 `WARNING`。**不要把 −35dB 当死值**：实测有一片房间底噪在 −33dB（`p20=-33.5dB`），−35dB 低于底噪，1～4s 的停顿在 −33～−30dB 徘徊时只被切掉零星深谷；正确阈值在**底噪峰之上、语音核之下**（底噪 −33dB 用 `−31~−32dB` + `pad 0.10~0.12`）。也不要抬到 −28dB 以上把轻声/气声当静音。
+- **验收看声音停顿、不看字幕间隙**：`retime_para` 会把前条字幕尾巴延到下一条前 0.04s，字幕不闪≠声音没停——**禁止拿 `sub_gap_stats`「字幕空白 0」或字幕条间 0.04s 间隙当空档验收**。必须在成片音轨上实测 50ms RMS 停顿分布（`≥0.4s` 真空 = 0），门限取本片底噪之上（如 −32dB）。
 - 验证：脚本打印段数/总长/删除量；再用 `render_split.py`（**不带 `--ass`**）渲一版无字幕母版，确认音画与总长。
 
 #### 4.2.3 在新成片音轨上重识别（FunASR：Nano 定文本 + Paraformer 定时间）
@@ -332,6 +335,17 @@ python scripts/funasr_transcribe.py --src cut_round2_clean.mp4 --out cut_para.js
 #### 4.2.4 重新对齐校对稿（`retime_para.py`，锚点 = Paraformer 字符时间）
 
 > **事故（2026-12-16，让Agent剪视频）**：成片交付后用户报「字幕和声音不同步」。旧流程用 Nano 时间 + `retime_from_cut_asr.py` 链式顺延（下一条起点 = 上一条终点 + 0.02），而 Nano 在紧剪音频上字级时间近似均匀，误差一路累积：中段最多提前约 3.1s、片尾滞后约 1.2s。当时复听门禁 PASS，因为门禁也是 Nano 时间——**同一套时间自证，发现不了漂移**。改用 Paraformer 字符时间重定时后，首字相对条起点中位 +0.080s（p10..p90 都是 +0.080），条起点紧跟能量停顿中位 −0.01s。
+
+**二轮只是删掉非口播停顿 / 打字间隙（句内发声没动）→ 首选字幕按帧精确平移（2027-01-02 实证最稳）**：把上一版用户/门禁认可的字幕时间通过源帧整数映射平移到新时间轴（只扣被删区间），不在新音轨重跑模糊匹配——避免 Paraformer 重识别后 token 重排带来的英文/同音字错配：
+
+```powershell
+python scripts/map_srt_through_plan.py --srt plan/edited_prev.srt `
+  --old-segments plan/segments.prev.json --new-segments plan/segments.round3.json `
+  --out plan/edited_mapped.srt
+# 它用逐帧整数映射数组（不用手拼插值结点），默认断言新分段源槽位 ⊆ 旧分段（防把已剪废稿加回）；映射后仍须过 §4.3 门禁与 4.2.6 独立同步验收。
+```
+
+**确需重新 `retime_para.py` 对齐**（文本/句界本身变了）用下面命令；`retime_para.py` 已升级：默认 `--local-window 8.0` 局部游标窗口约束（限制在单调游标附近匹配，防英文分词 / 同音字大块 `replace` 把字幕起点拽后 1 秒；`--local-window 0` 退回旧全局行为），`replace` 跨度与空洞插值不再横跨大空隙拉伸，且 `min-dur` 不再把前条终点撑过下一条起点（输出零重叠），结尾打印语言区分的压缩句提示。
 
 ```powershell
 python scripts/retime_para.py --srt lecture.cues.srt --para cut_para.json `
@@ -362,17 +376,42 @@ python scripts/close_sub_gaps.py --srt dialogue_retimed2.srt --asr funasr_cut2.j
 #### 4.2.6 验收
 
 ```powershell
-python scripts/sub_gap_stats.py --srt dialogue_final2.srt --wav cut_round2.wav
-python scripts/sync_diag_para.py --srt plan/edited_v3.srt --para cut_para.json --wav cut_round2.wav
-python scripts/qa_cut_drift.py --out cut_v3.mp4 --src input.mp4 `
-  --segments plan/segments.round3.json --windows 20
+# ① 独立字幕偏晚硬门禁（强烈建议提供 --ctc-json = 同一音频短窗 Nano CTC tokens，非 retime 同源）：
+python scripts/sync_diag_para.py --srt plan/edited_v3.srt --para cut_para.json --wav cut_round2.wav `
+  --ctc-json chk/short_ctc_tokens.json --gate --out plan/sync_diag.csv
+# ② 字幕字保留反向核查（防「字幕写了但音频被剪了」）：
+python scripts/check_keep_coverage.py --old-segments plan/segments.prev.json `
+  --new-segments plan/segments.round3.json --tokens-json chk/short_ctc_tokens.json
+python scripts/qa_cut_drift.py --out cut_v3.mp4 --src input.mp4 --segments plan/segments.round3.json --windows 20
 ```
 
-- `sub_gap_stats`：看 blank total / blank-with-speech / >0.6s 清单；有语音的长空白必须为 0。
-- **`sync_diag_para`（字幕同步验收，必做）**：字幕条起止 vs Paraformer 字级时间 + 50ms RMS 能量停顿。达标：`para first char - cue start` 中位 ≈ `lead`（+0.08）且 p10/p90 贴近中位；`cue start - pause end (neg=early)` 中位 ≈ 0（条起点紧跟停顿结束）；脚本列出偏离最大的 8 条，逐条看是否可解释（首条、停顿前无空隙等）。200ms 以上系统性漂移就是不同步。
-- **残余空档复核**：`ffmpeg -hide_banner -nostats -i cut_round2.wav -af silencedetect=noise=-35dB:d=0.30 -f null - 2>&1 | grep silence_duration`。目标 **≥0.4s 为 0**；≥0.3s 允许几处（本片 3 处、共 0.9s，最长 0.33s）。若 ≥0.8s 仍成片出现，回 4.2.2 再切。
-- `qa_cut_drift`：成片音频与源片互相关，围城6 20 窗口漂移中位数/最大 0.06ms（1 个 16k 采样点）。
-- 最后按 6.3 抽 5 帧看烧录；时间轴变了，章节条按 11.3 用新总长/边界重生成。
+- **`sync_diag_para` 自证红线（2027-01-02 血泪教训）**：`retime_para` 的条起点 = 它匹配字时间 − `lead`，再拿**同一个** `--para` 算 `para first char - cue start` 必然 ≈ `lead`（中位 +0.080s），**错配 1 秒也全绿**（实测里根后 `mind who...` 字幕比真实首字晚 0.75s、`sync_diag` 仍报 +0.080 全绿）。此外旧版 `sync_diag_para` 本地 `para_chars` 还有两处 bug（`ts[j][0]` 先于判界执行、越界兜底返回单浮点数崩溃）——现已改为直接复用 `retime_para` 的 `PUNCT/load_para/para_chars`。
+- **独立 `--ctc-json` + `--gate` 判据（硬门禁，exit 1 即 FAIL）**：独立 `--ctc-json` 用同一音频短窗 Nano CTC 字流直接和 SRT 对齐（不复用 `retime` 结果），检查：`late_ctc`（「该条最早匹配字时间 − 条起点 < `--late-thresh`（默认 −0.30s）」的条数 ≤ `--max-late-cues`，默认 5）+ `neg_windows`（每 20 条一组的偏移中位 <0 的组数 ≤ `--max-neg-windows`，默认 0）+ `compressed`（语言区分压缩句数 = 0：中文 `<0.10s/字`、英文 `<0.12s/词` 或 `<0.03s/字母`）。不加 `--gate` 保持旧行为只打印、exit 0。
+- **短窗 Nano CTC tokens 怎么拿（不单独加载 VAD、不用 Whisper）**：直接对成片 16k wav 按 **20s 窗 / 16s 步长**切定长块（只取每窗中段 `[ws+2s, we−2s]` 归属区间的 token，首末窗取到边界，避免接缝重复），调 `AutoModel(model="FunAudioLLM/Fun-ASR-Nano-2512").generate(input=clip)` 读返回的 **`ctc_timestamps`**（每项自带 `token`/`start_time`/`end_time`（秒，相对块首，加上块起点 `ws`）/`score`），过滤掉 `token` 全空白或 `score<0.2`，存成 `{"tokens":[{"token","s","e","score"}]}`。**不要拿 `nano_transcribe.py` 拼好的 JSON 直接当字时间锚点**：它内部遇到 `timestamps` 与文本长度不齐的块会把字按 `end_time/N` 均匀铺开（实测一部片 1258/4184 字都是假等步长），且块间补标点逗号导致自写解析错位。空 `' '` token 也常在敲击声上触发，不当独立口播锚点。
+- **残余空档验收看声音 RMS（不看字幕间隙）**：在成片音轨 50ms RMS 上统计低于「底噪之上阈值」（如本片底噪 −33dB 用 −32dB）的连续段，目标 **`≥0.4s` 为 0**、≥0.3s 只剩零星。`sub_gap_stats.py` 只看「字幕条之间有没有字没显示」（辅助项，有语音空白为 0 即可），不能用来证明停顿短。
+- `qa_cut_drift` 音画漂移 ≤1 个采样点（≤0.0625ms）；最后按 6.3 抽帧（含用户反馈时段）看烧录。**时间轴变了，章节条按 11.3 用新总长/边界重生成，且 `上传信息.txt` 里的章节 `mm:ss` 行同步重算，成片文件名 `_4K_XXmYYs` 时长标签若过时也要换成实际时长并移除旧名文件（保证 `上传` 仍恰好 7 个文件）。**
+
+#### 4.2.7 键盘打字 / 非口播响声去除（字幕驱动保留 `cut_nonspeech_by_subs.py`，2027-01-02 用户原则）
+
+用户原话：「我键盘打字你都录进去，我都没说话，你干嘛放进去？」「这没有字幕，是没有识别出字幕的，你就不要加进去不就行了吗？」
+
+**为什么能量与常规 ASR 流程都切不掉打字（实测）**：
+- 机械键盘敲击峰值 **−8～−15 dB**（比说话还响），50ms RMS 中位可达 −25dB——`tighten_energy.py` 不可能把它判为静音。
+- FunASR 内部 `fsmn-vad` 也把 **97% 时长**划为语音段（打字触发 VAD），不能靠 VAD 分段挑打字。
+- **最坑的一环：Paraformer 会把键盘连击幻觉成中文假字**（实测连点被识别成「十十十十十」「嗯」「是」「去」）。用「被删高能量段给 Paraformer 复核、听到字就补回」的防漏规则，会**亲手把打字段加回来**——**严禁这样做**。同理 Nano CTC 的 `' '` 空格 token 也会在轻敲上触发，不当保护锚点。
+- **也别自写逐字插值对齐**：同音字/英文 token 对不上时把未匹配字线性塞进相邻字缝，会把短句压成 0.12s（16 字压进 0.28s），烧完才发现。按**字幕句/子簇跨度**对齐物理上不会压扁。
+
+```powershell
+# --ctc-json 传 4.2.6 说的短窗 Nano CTC tokens JSON；或加 --run-ctc 让脚本自己调 Fun-ASR-Nano 跑（不加载独立 VAD）
+python scripts/cut_nonspeech_by_subs.py --wav cut_current_16k.wav --srt plan/edited_prev.srt `
+  --segments plan/segments.prev.json --ctc-json chk/short_ctc_tokens.json `
+  --split-gap 0.70 --gap-keep 0.24 --tighten --thr-db -32 --tighten-pad 0.10 `
+  --out plan/segments.round_nonspeech.json --srt-out plan/edited_round.srt --report plan/nonspeech_report.json
+# 若只要纯跨度切分（不叠加 tighten）去掉 --tighten 即可；随后按新分段渲染（画面取同源 v==a）并做 4.3 门禁与 4.2.6 验收
+```
+
+- **规则**：① 只把 `score>=--ctc-score-min`（默认 0.2）的非空格 CTC token 分给最近的字幕句（距离 >1.2s 丢弃）；② 句内相邻 token 起点间隔 >`split-gap`（默认 0.70s）切开成子簇（句中夹的长停顿/打字也切）；③ 相邻两句边界取「上句末字音峰与下句首字音峰的中点」（单调不减），各子簇严格夹在各自界内 → **互不重叠、不会跨句挤字**；④ 只保留每个子簇的发声跨度，子簇间隔 ≤`gap-keep`（默认 0.24s）原样保留，> `gap-keep` 的中间整段切掉只留 `gap-keep` 气口（前后各 `gap-keep/2`）；⑤ 新源槽位严格与旧分段源槽位求交集（重录/露骨/旧 `explicit_drops` 零混入）并检查每个子簇核心保留 ≥85%（不足自动补回，分母只算旧分段槽位）；⑥ 文本不动生成新 SRT（用精确逐帧映射），过「中文/英文最小时长」硬断言（不过拒绝写文件）与 `srt_lint`。
+- 切完在报告 `residual_pauses` 里核对残余声音停顿（−35/−32dB ≥0.4s 应为 0），并再跑 `check_keep_coverage.py` 与 §4.3 零白名单门禁。**用户在成片试听确认前，宁可多保 1～2s 自然停顿也不要把可疑人声切掉；但如果用户在试听后仍指出某几秒有打字，按时间点定位该段的源区间做定点 `explicit_drops` 剪掉再重出。**
 
 ### 4.3 成片复听门禁（必做，硬门槛；2026-12-15 用户明确要求）
 
@@ -402,7 +441,7 @@ python scripts/cut_asr_timeline_check.py --nano cut_nano.json --srt plan/edited.
 
 **没有白名单**：口吃重复、句首语气词、笑声、口头语、用户定稿措辞都不豁免。处理方式是把 ASR 听到的原话写进字幕（如红楼梦38 v7：被不 / 勉勉 / 然后 / 亭所呃枕霞 / 负重重吧啊 / 重重和 / 不错 / 哈哈，以及单字的 的 / 嗯 / 啊 / 能 / 他 / 是 / 歌 / 做 / 也 / 想 / 栽 / 呢 / 者 / 位 / 呃 等全部写进对应字幕条）；若要删掉这些口吃/语气词，则必须剪音频（重跑剪辑→重识别→重定时→重渲）。「新的」属词序对调（ASR「新的一种」vs 用户定稿「给人一种新的情绪」），由第 1 条的对调判定处理，不算缺失。
 
-**门禁 PASS ≠ 字幕同步**（2026-12-16 教训）：门禁比对的是「文字有没有漏、每个 ASR 字中点有没有落在某条字幕内」，它用 Nano 的时间，字幕若也是 Nano 时间重定时的，两边同源，字幕整体提前 3 秒也能 PASS。「字幕和声音不同步」要用 `sync_diag_para.py`（4.2.6，Paraformer 时间 + 能量停顿）诊断，用 `retime_para.py`（4.2.4）修。
+**门禁 PASS ≠ 字幕同步，门禁 PASS 也 ≠ 没剪掉字**（2026-12-16 / 2027-01-02 两次教训）：① 门禁只查 ASR→SRT 覆盖，`alen=0` 的删字（SRT 写了但音频被剪掉）不算缺失——紧剪/删段后必跑 `check_keep_coverage.py --old-segments ... --new-segments ... --tokens-json ...` 验「新分段 ⊆ 旧分段源槽位 + 语音 token 核心保留率」；② 门禁查时间覆盖，同步要看独立判据（4.2.6）：`retime_para` 同源 `sync_diag` 的 `first-char-start` 是自证，用 `sync_diag_para.py --gate --ctc-json` 独立短窗 Nano CTC 核验字幕偏晚。
 
 **FAIL 处置**：不得交付。按门禁列出的时间点定位→把漏掉的字符按原话写进对应字幕条（长句拆条只插新条、不改文本；漏句直接补整条；注意字符所在时间必须被该字幕条覆盖，否则调整条边界）→ 必要时补回音频 → 重跑 `srt2ass.py`（`--max-line 21`）→ `check_ass.py` 0 mismatch → 重渲母版/重烧 → 再跑门直到 PASS。**只改了字幕没改音频**：重抽 16k wav 比对 md5 与上一版一致即可复用 `cut_nano.json`，不必再跑一次 Nano。**交付前对上传夹里的最终 SRT 再跑一次门禁**（`--srt <上传夹/…srt> --out cut_timeline_check_vN_delivered.txt`），保证交付的那份就是 PASS 的那份；改字幕重烧后的成片也要抽帧（每个改动 cue ≥1 帧，§6.3）。
 
@@ -892,11 +931,12 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
   ```powershell
   python -m venv 调研/venv_ocr
   调研/venv_ocr\Scripts\python.exe -m pip install rapidocr==3.10.1 onnxruntime==1.26.0
-  # 跑 OCR 脚本一律用这个 venv 的 python；系统 python 跑会静默回退旧栈（done 行打印 eng=v6small|legacy，必须核对）
+  # 跑 OCR 脚本一律用这个 venv 的 python；显式 OCR_ENGINE=v6small / --require-v6small 时导不到 v3.x 会直接报错拒绝回退 v4
+  # （2027-01-02 起硬规则；OCR_ENGINE=auto 才允许回退）。多进程 spawn worker 一律在日志打印 engine=v6small 并用 verify_redaction --expect-eng v6small 核验。
   ```
 
   venv 约 300 MB，留在工程 `调研/venv_ocr` 复用（代码 / 环境留工程目录，不进交付夹）。
-- **RapidOCR 3.x API 要点**（`scripts/ocr_engine.py` 已封装 `make_engine(threads)` → `(eng, name)` 与 `run(eng, name, img)` → `[{text, score, box[8]}]`；环境变量 `OCR_ENGINE=v6small|legacy` 可强制）：
+- **RapidOCR 3.x API 要点**（`scripts/ocr_engine.py` 已封装 `make_engine(threads, preferred=None, strict=False)` → `(eng, name)` 与 `run(eng, name, img)` → `[{text, score, box[8]}]`；环境变量 `OCR_ENGINE=v6small` 现在为**严格模式**：导不到 `rapidocr 3.x` 直接抛 `RuntimeError` 拒绝回退 `legacy`（防止系统 Python 起的 spawn worker 悄悄用 PP-OCRv4 跑完还没人发现）；只有 `OCR_ENGINE=auto`（默认未指定）才允许回退）：
 
   ```python
   from rapidocr import RapidOCR
@@ -916,13 +956,22 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 ### 17.2 流程（五步）
 
 1. **敏感窗口全帧 OCR 定位**：源片先转 CFR（§5.1）；粗扫 `scripts/ocr_scan_par.py --src src_cfr.mp4 --out-dir redact/ocr_scan --n-frames N --step 6 --scale 0.75` 或密集全帧扫 `scripts/ocr_dense.py --src src_cfr.mp4 --out-dir redact/ocr_dense --windows "0:N" --workers 5 --threads 2`（本案 1485 帧），看 `s%05d.json` 的 `frame`（CFR 源帧号）定位敏感文字出现在哪些帧。抽查单帧用 `scripts/ocr_pick.py --src src_cfr.mp4 --frames 4372,4400 --out redact/pick/p.json [--crop x0,y0,x1,y1]`。敏感窗口 = 命中帧 ± 缓冲、并到切点之外（滑动 / 转场帧常没有字但必须扫）。
-2. **定遮挡框**（`plan/redact_plan.json`，手写脚本 `redact/build_redact_plan.py` 生成）：每框 `{label, tag, f0, f1, rect:[x0,y0,x1,y1]}`（矩形含端点像素，源帧号含 f0/f1），`color: "0x18181A"` 不透明深色。**宁可多遮不可漏遮**：
+2. **定遮挡框**（`plan/redact_plan.json`）：每框 `{label, tag, f0, f1, rect:[x0,y0,x1,y1]}`（矩形含端点像素，源帧号含 f0/f1），`color` **随应用底色选且必须不透明 `t=fill`**：深色/手机 App 用 `"0x18181A"`，白底笔记软件（如 Obsidian）用 `"0xFFFFFF"` 融入纸面不突兀。**宁可多遮不可漏遮**：
    - 每条敏感信息给**整条版式带**的框（全宽 `0..W` 或整行），不要贴着字贴小贴纸。红米 K80 1080×2400 竖屏实测：页面顶部蓝头号码用整宽带 `[0,288,1079,400]`；通知行「温馨提示 182****1576」按该帧实际行位置 `[0,y0-20,1079,y1+20]`。
    - **滑出半截的残字帧**（页面上滑 / 下滑中，蓝头只剩顶部 y250..264 一条残字，如 f6218 / f6244 / f6287；通知行逐帧上移 f6290–6293）：**任何 OCR 都读不出残字** → 不能靠 OCR 兜底，换更高的整宽带 `HDR_SLIDE=[0,250,1079,400]`，通知行逐帧各一框（每帧一个框，不吝啬框数）。
    - 只按「字符墨迹」贴框是错的：抗锯齿边缘、半透明过渡帧也是盲区。
    - 同一条信息在多个页面 / 时段出现（选月份页、检测中、完成页、回看）→ 逐段分别建框，用 tag 归类（`op_header`/`op_bubble`/`phone_header`/`phone_slide`/`phone_notice`）。本案 22 框。
-3. **重渲源片**：`python scripts/render_redaction.py --src src_cfr.mp4 --out src_redacted.mp4 --plan plan/redact_plan.json`（每框一条 `drawbox=...:color=0x18181A:t=fill:enable='between(n\,f0\,f1)'`，h264_nvenc `-bf 0 -r 30`，音频 copy；`--cpu` 走 libx264）。`t=fill` 不透明，禁止半透明遮罩 / 淡入淡出（旧教训：小贴纸在缩放 / 滚动 / 淡入时漏，必须整幅不透明）。
-4. **打码后全帧回扫**（扫的是**打码输出本身**，不是把 plan 框套回源片）：`python scripts/ocr_dense.py --src src_redacted.mp4 --out-dir redact/ocr_verify --windows "<敏感窗口>" --workers 5 --threads 2`。回扫窗口覆盖所有 kept 帧的敏感时段（本案 `4372:4548,6082:6523`，401 帧里 kept 398），含滑出残字帧、通知行滑动帧、过渡帧。
+3. **重渲源片**：`python scripts/render_redaction.py --src src_cfr.mp4 --out src_redacted.mp4 --plan plan/redact_plan.json`（默认写 `plan/redact_filter.txt` 并用 `-filter_script:v` 传入，防几百个框超 Windows 命令行长度上限；h264_nvenc `-bf 0 -r 30`、音频 copy；`--cpu` 走 libx264；`--color 0xFFFFFF` 可覆盖框色）。`t=fill` 不透明，禁止半透明 / 淡入淡出。
+4. **打码后像素回扫**（扫的是**打码输出本身**，不是把 plan 框套回源片）：**大批量帧优先用「单趟 ffmpeg 预抽 JPG + 纯读图 OCR」**（实测单趟 8 线程 ffmpeg 抽 2416 张 4K JPG 仅 **59 秒**；反之 6 个进程各开 `cv2.VideoCapture` 默认多线程解码 4K 会起几十个解码线程互相抢 CPU 上下文切换，回扫慢一倍不止；别用 `-hwaccel_output_format cuda` + 多 `between` 的 `select` 抽帧，会阻塞）：
+
+  ```powershell
+  # 大批量：先一条 ffmpeg 抽精确帧号到 f_{n:06d}.jpg（支持 --windows a:b,c:d --step N 或 --frames 列表/@文件），再纯读 JPG 跑 OCR
+  python scripts/extract_verify_frames.py --src src_redacted.mp4 --out-dir verify_frames --windows "4372:4548" --step 1 --threads 8
+  <OCR venv python> scripts/ocr_dense.py --frames-dir verify_frames --out-dir redact/ocr_verify --windows "4372:4548" --workers 5 --threads 1 --require-v6small
+  # 小批量直接扫视频也可以（脚本已设每个 OpenCV 解码器 1 线程避免抢核）：ocr_dense.py --src src_redacted.mp4 --out-dir redact/ocr_verify --windows ... --require-v6small
+  ```
+
+  `ocr_dense.py` 每帧写 `s%05d.json`（含 `"eng"` 字段、已有跳过可续跑、done 计数收尾防竞态），回扫窗口覆盖敏感时段全帧（含滑出残字帧、滚动帧、过渡帧）。
 5. **门禁 + 合框复查**：
 
   ```powershell
@@ -931,10 +980,18 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
     --benign "备案号,ICP,10086,2026,Copyright" --out redact/verify_report.txt
   ```
 
-  - **PASS（exit 0）口径**：`missing=0`（`plan/cut_plan.json` 的 kept 帧在敏感窗口内全覆盖，一个不漏）+ `PHONE_HITS=0` + `ID_HITS=0` + `MERGED_HITS=0`。
+  - **通用关键词 / 正则打码门禁（人名、敏感句、坐标、『映射』句等非手机号目标）**：不用再自写门禁壳（自写壳最容易漏同行合框、或扫不全报 missing），直接用 `--target-words` / `--target-regex`：
+
+    ```powershell
+    # 无 cut_plan.json（或自定义抽样步长）时：--plan "" --expected-step N 按 --windows 计算应扫帧号，missing 仍硬卡
+    <OCR venv python> scripts/verify_redaction.py --dir redact/ocr_verify --plan "" --windows "4372:4548,6082:6523" --expected-step 1 `
+      --target-words "姓名甲,关键句" --target-regex "某.{0,2}词" --expect-eng v6small --glob "s*.json" --out redact/verify_kw.txt
+    ```
+
+  - **PASS（exit 0）口径**：`missing=0` + `PHONE_HITS=0` + `ID_HITS=0` + `MERGED_HITS=0` + `TARGET_HITS=0` + `TARGET_MERGED_HITS=0` + `ENG_MISMATCH=0`。**`pass` 与 `missing=0` 必须同时看**：`missing>0`（覆盖不全）本身就是 FAIL，绝不能拿「已扫帧 0 命中」当成验收通过。`--expect-eng v6small` 遇到 JSON 里 `"eng"` 为 `legacy` 会计 `ENG_MISMATCH` 并 FAIL；JSON 没有 `eng` 字段时不会误报。
   - PHONE 正则同时查：字面片段（`--phone-digits` 的 `182` / `1576`——号码拆框后单框读不全，字面片段照样抓）、11 位手机号、`182****1576` 掩码式、首 / 尾残段（`1[3-9]\d****`、`****1576`）。ID 同样：`(?i)OP\s*\d` + 字面工号（含截断尾段 `649182` / `49182`）。
   - `ANY_DIGIT_OTHER`（≥5 位纯数字带 `--benign` 之外）**只是 INFO**：逐条看是不是状态栏（y1≤110）/ 页脚（y0≥2300 的 ICD / 备案号）等无害数字，不是就当漏打码处理。v6-small 回扫 120 条全在状态栏「C4:114110日3」与页脚；旧栈同 401 帧只有 1 条。
-  - **同行合框复查**（`verify_redaction.py` 内置）：同一行（中心差 ≤0.6×行高、水平间隙 ≤80px）的多个框合并成一串再跑正则——防「`182` / `****` / `1576` 各成一框、单框正则全不中」的拆框漏检（本案 868 条合框行 0 命中）。
+  - **同行合框复查**（`verify_redaction.py` 内置）：同一行（中心差 ≤0.6×行高、水平间隙 ≤80px）的多个框合并成一串再跑正则——防「`182` / `****` / `1576`」拆框漏检；自定义 `--target-words` / `--target-regex` 同样走合框（含去空格匹配，中文名拆成「黎君」「婷」两框也能抓中，`--target-regex` 支持可重复传多个正则）。报告 `verify_report.txt` 留工程并记引擎。
   - 报告 `redact/verify_report.txt` 整份留工程，剪辑报告记数字与引擎（`eng=v6small`）。
 
 ### 17.3 验收与实测（2026-12-27/28 投诉中国移动退 120 块，红米 K80 1080×2400 竖屏 30fps）
@@ -951,6 +1008,10 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 - **多进程收尾竞态（已修）**：worker 发完 `done` 消息后进程仍短暂存活，旧主循环 `if kind == "done": running = [p for p in running if p.is_alive()]` + `while todo or running: q.get()` 让单 worker / 单任务永久阻塞（日志停在最后一个 task 的 done、没有 DONE 行，401 个 JSON 其实都写完了）。修法：按收到的 `done` 条数退出（`while n_done < len(tasks)`）+ `q.get(timeout=1.0)`，`Empty` 时才 `running = [p for p in running if p.is_alive()]`，且只有 `not running and not todo` 才 break（`scripts/ocr_dense.py` 已内置）。
 - 打码框必须盖在**源片**上：只在最终烧录 pass 叠框，重剪 / 改字幕重烧 / 章节条 / 片尾卡任何一条输出链都可能绕过它。
 - 打码不是「打一次就完」：成片抽帧复查（§6.3）仍要抽敏感时段帧目检——黑块盖住整行、不是盖住半个字。
+
+- **OCR 严格引擎与断点缓存一致性**：`--require-v6small` / `OCR_ENGINE=v6small` 不允许回退 v4；续跑复用旧 JSON 前先确认旧 JSON 是同一引擎、同一视频像素产生的（换引擎或重渲过视频就清缓存重扫；本次混进过 v4 缓存也混进过跨版本帧号，全清重跑才干净）。纯读 JPG 的 OCR 流程里，**模块顶层严禁任何文件/抽帧副作用代码**（全部放进 `main()` 并由 `if __name__ == "__main__":` 调用）——Windows `spawn` 子进程 import 主模块会重跑顶层代码，若顶层有抽帧/移动 JPG，子进程会重新抽帧互相覆盖同名文件造成数量断言失败。
+- **分块裁切重叠要 >800px，且送 OCR 的图不能涂白**：左右分块如 `0..2200` + `1640..3840`（重叠 560px 以上、不小于任何目标词宽度；整行长句定位时重叠 >800px 更好）——接缝劈开经纬度/词语会让单框正则漏匹配（实测 `x=1850` 劈开 `31.077275` 与 `121.605986` 漏过一轮）。若用「涂白右下角摄像头圆窗」来加速静态复用，**只能涂在差分比对副本上，不能涂在传给 `ocr_run` 的图上**——涂在输入图会让那块矩形成为 OCR 盲区，必须另跑不涂白补扫；干脆不涂白、差分图也不涂白做静态复用最稳。
+- **打码可重建性文件别提前删（返工救命）**：用户完全定稿前，**务必保留** `plan/redact_plan.json`、打码 `redact_filter.txt`（filter 脚本）、整数源帧分段表 `segments.*.json`（含 `q_frames` 或精确源秒 `intervals`）以及补充白框 JSON。即使清理政策删掉了中间母版 `.mp4`，也能按源槽位把所有打码重出成「带全部打码、无字幕」的母版再重烧一次字幕（画面音画同源 `v==a`、字幕只烧一次）。不要图省事在已烧字幕的成片上叠白框把字幕盖出洞；若不得不临时在成片补遮，用区间裁剪 ASS 重绘字幕只是权宜，最终交付优先走「源帧重出全打码母版重烧」。
 
 ## 踩坑清单
 
@@ -1019,7 +1080,12 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | **回扫门禁只按单框正则** | 号码被 OCR 拆成 `182` / `****` / `1576` 多个框，逐框正则全不中 | PHONE 正则含字面片段 + 掩码模式 + 首尾残段；`verify_redaction.py` 内置同行合框复查（中心差 ≤0.6×行高、间隙 ≤80px） |
 | **VLM 当打码门禁** | Qwen3-VL-2D 引导式 prompt 在已打码帧上编造 `137****5555` | VLM 只可当辅助描述，绝不可当门禁；门禁 = 打码后画面的 OCR 回扫（§17） |
 | **rapidocr 3.x 参数传字符串** | `TypeError`（OCRVersion / ModelType / LangDet 要求 Enum） | 传 `OCRVersion.PPOCRV6` / `ModelType.SMALL` / `LangDet.CH` / `LangRec.CH`；`ocr_engine.py` 已封装 |
-| **OCR 跑在系统 Python 上** | `rapidocr` 3.x 不在系统环境 → 静默回退旧栈（PP-OCRv4），结果差还不报错 | OCR 用独立 venv（`调研/venv_ocr\Scripts\python.exe`）跑；看 done 行 `eng=v6small`（§17.1） |
+| **OCR 跑在系统 Python 上 / 静默回退 v4** | 自写壳子进程在系统 Python 下跑，`ocr_engine` 旧版悄悄回退 `legacy`（PP-OCRv4） | `OCR_ENGINE=v6small` / `--require-v6small` 现在严格报错拒绝回退；用 OCR venv 跑 + 日志核对 `engine=v6small` + `verify_redaction --expect-eng v6small`（§17.1） |
+| **拿字幕条间 0.04s 当无空档证据、阈值低于底噪** | `retime_para` 用前条字幕盖住停顿 → 字幕空白 0 但声音停 1～4s；本片底噪 −33dB 而阈值 −35dB 切不到 | 阈值按 `tighten_energy` 打印的 `p10/p20/p30` 底噪分位上调到 −31/−32dB；验收在音轨实测声音 50ms RMS 停顿（≥0.4s=0），不看字幕间隙（4.2.2/4.2.6） |
+| **让 Paraformer 复核被删段来防删字 → 键盘声被救回** | 打字峰值 −8～−15dB 高过说话，Paraformer 把连击听成「十十十十十」「嗯」「是」→ 复核补回把打字段又加回 | 禁用删段后 Paraformer 补回；用字幕句/子簇跨度保留 `cut_nonspeech_by_subs.py` 切非字幕间隔，子簇核心保留率与 `check_keep_coverage` 在源槽位层面验（4.2.7） |
+| **`retime_para` 自证式 `sync_diag` 全绿却字幕偏晚** | 起点本就 = 匹配字 − `lead`，再减一次恒等于 `lead`；英文 token/同音字错配把起点拽后 0.75～1.33s（里根后 `mind who...`） | `retime_para` 已加局部窗口约束与零重叠；验收必须 `sync_diag_para --ctc-json <短窗 Nano CTC> --gate` 用独立字锚查 `late_ctc/neg_windows`，或只删非口播间隙时用 `map_srt_through_plan` 平移上一版好字幕（4.2.4/4.2.6） |
+| **自写逐字插值对齐 / 手拼插值结点** | 未匹配字被压进邻字缝（16 字 0.28s）或手拼 `np.interp` 结点跳过同刻起点 → 真说话被错切映射 | 用子簇跨度（`cut_nonspeech_by_subs.py`）或逐帧整数映射工具 `map_srt_through_plan.py`；烧 4K 前先过 `srt_lint` + 语言时长下限 + `check_keep_coverage` + 门禁（4.2.4/4.2.7） |
+| **`spawn` 顶层抽帧副作用 / 6×`VideoCapture` 解码抢 CPU** | 子进程重跑顶层抽帧互相覆盖 JPG 致数量不齐、`missing` 上千；多进程默认多线程 4K 解码互相抢核导致 OCR 慢 | 副作用代码全进 `main()` + `__main__` 保护（`ocr_dense` 已合规）；先 `extract_verify_frames.py` 单趟 ffmpeg 抽 JPG（2416 帧 59s）再 `--frames-dir` 纯 `imread` 跑 OCR（§17.2/17.4） |
 | **多进程 OCR 主循环收尾竞态** | worker 发完 done 消息进程还在 → 旧 `is_alive()` 过滤后 `q.get()` 单 worker 永久阻塞，没有 DONE 行 | 按 `done` 计数 + `q.get(timeout=1.0)`，`Empty` 且 `not running and not todo` 才 break（`ocr_dense.py` 已修） |
 | **rotation 元数据错 → autorotate 把自然画面转侧 90°**（2026-12-27 PCB 共地 rotation=90；2026-12-30 换个电池 A rotation=−90） | 按元数据自动旋转后桌面 / 人侧躺（竖屏成片、横屏竖窗成片里电池标签文字侧着）；用户「横屏的 不要竖屏」「正对我」「正常人看电脑视频难道要侧着头」「要正对我」「记住所有都是正对观看者」 | 以 `-noautorotate` 存储帧为准：`ffmpeg -noautorotate -ss T -i raw -frames:v 1` 抽帧并与 autorotate 并排看；手臂从哪边进 + 多个实物印刷文字 + 与另一段同向 + `orient_sweep.py` 全时间线扫描。元数据错 → CFR 重建与读取一律 `-noautorotate`，原生横屏就满幅，不造竖窗（§1） |
 | **信单个 logo / 文字判朝向、或造竖窗凑横画布** | 手机侧躺在桌上时 realme 开机 logo 在 autorotate 竖帧里恰好正立 → 误判素材是竖拍，做成竖屏 / 居中竖窗 + 模糊底，用户仍嫌侧着 | 朝向按「正对观看者」判（手自下进入、桌面俯拍上远下近、多个标签正向）；存储帧是原生横屏 → 两段都 1920×1080 满幅；「正对我」/「正对观看者」≠「把竖屏物摆进横画布」（§1、§6.3） |
@@ -1032,9 +1098,12 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 |---|---|
 | `cutplan.py` | SRT → 最短口播剪辑表 + 重定时 SRT + 加回菜单（跨界 cue 裁到保留段） |
 | `audit_words.py` | 词级完整性审计：边界词覆盖率 + 50ms RMS 甄别真假漏词 |
-| `tighten_energy.py` | 二轮紧剪默认且唯一路线：50ms RMS 低于阈值的真空切到前后各留 pad，映射回源/帧对齐；不依赖 VAD/ASR |
-| `retime_para.py` | **重定时首选**：校对稿对齐到成片 Paraformer 字符时间（汉字 1 个、ASCII 串均分），lead 0.08 / tail 0.16 / gap 0.04，输出 SRT + report |
-| `sync_diag_para.py` | 字幕同步诊断：条起止 vs Paraformer 字级时间 + 50ms RMS −40dB 能量停顿，打印中位/p10/p90 与偏离最大 8 条 |
+| `tighten_energy.py` | 二轮能量紧剪：50ms RMS 低于阈值的真空切到前后各留 pad，映射回源/帧对齐；不依赖 VAD/ASR；启动打印 `p10/p20/p30` 底噪分位，`--thr-db` 低于底噪时打 `WARNING`（4.2.2） |
+| `cut_nonspeech_by_subs.py` | 字幕驱动去打字/非口播声（§4.2.7）：按字幕句分配 CTC token → >0.7s 切子簇、句间首末字音峰中点划界（零重叠不压句）→ 只留子簇发声跨度，非字幕间隔切到 `--gap-keep`；严格旧槽位子集 + 核心保留补回；`--run-ctc` 或 `--ctc-json` 给短窗 Nano CTC；可选 `--tighten` 串官方 `tighten_energy.py`；SRT 同步帧映射且语言时长硬断言 + `srt_lint` |
+| `retime_para.py` | 重定时工具：默认 `--local-window 8.0` 局部游标约束对齐 Paraformer 字时间（防全局大块错配拽起点），`replace`/空洞插值封顶，`min-dur` 不再撑出重叠；`--local-window 0` 回旧全局版；输出 SRT + report + 压缩句警告（4.2.4） |
+| `map_srt_through_plan.py` | 把上一版字幕时间按逐帧整数映射数组平移到新分段（只扣被删区间，跨删点严格单调）；默认拒绝含旧分段之外源槽位的新分段；只删非口播间隙时重定时首选（4.2.4） |
+| `check_keep_coverage.py` | 反向保留门禁（§4.3）：`--old-segments`/`--new-segments` 验新源槽位 ⊆ 旧（防已剪内容混入），可选 `--tokens-json` 验每个语音 token 核心源槽位保留率 ≥`--min-token-keep`（默认 0.85）且丢失 ≤`--max-lost-tokens`（默认 0）；PASS exit 0 / FAIL exit 1 |
+| `sync_diag_para.py` | 字幕同步诊断 + 可选硬门禁：复用 `retime_para` 解析（修复界 bug），打印原 5 项统计 + CSV；加 `--ctc-json`（短窗 Nano CTC）用独立字流算偏晚 `late_ctc` 与负中位窗口 `neg_windows`，加 `--gate` 超 `--max-late-cues/--max-neg-windows/--max-compressed` exit 1（4.2.6） |
 | `retime_from_cut_asr.py` | 旧路线（Nano 时间，仅 Paraformer 不可用时兜底）：difflib 等长锚点 + 插值；Nano 时间在紧剪音频上均匀，慎用 |
 | `close_sub_gaps.py` | 闭合字幕空隙：短空档延长前一条，有实字的空档补条 |
 | `sub_gap_stats.py` | 字幕空白统计：总空白 / 有语音空白 / 最大空档 |
@@ -1064,12 +1133,13 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 | `build_timeline.py` | 按 seq 拼 基片区间 + 新素材，产出 pieces.json 和整片 SRT |
 | `render_pieces.py` | 多输入任意顺序切开重拼 + 烧 ASS + 逐素材增益 + 总响度（`-bf 0`） |
 | `end_link_card.py` | 片尾链接卡（§16，2026-12-27 新增）：`--url` + `--title` + `--subtitle` + `--steps "a|b|c"` + `--footer` → 3840×2160 PNG（标题 / 可复制链接 / 二维码 / 怎么用），自动 4K·1080p·720p 回读二维码自检（cv2），`--clip` 可出静音卡段（整段烧录用 §16 的 tpad+overlay+apad，不要 concat） |
-| `ocr_engine.py` | OCR 引擎工厂（§17，2026-12-28）：`make_engine(threads)` → `(engine, name)`、`run(eng, name, img)` → `[{text,score,box[8]}]`；`rapidocr` 3.x 可导入时默认 `v6small`（PP-OCRv6 small ONNX），否则回退 `legacy`（rapidocr_onnxruntime PP-OCRv4）；`OCR_ENGINE=v6small\|legacy` 强制；须用 OCR venv 的 python 跑 |
-| `ocr_dense.py` | 密集全帧 OCR（§17）：`--src --out-dir --windows "a:b,c:d" [--scale 1.0] [--workers 5] [--threads 2] [--chunk 150]`；每帧 `s%05d.json`（已有跳过可续跑）；done 行打印 `eng=v6small\|legacy`；主循环按 done 计数收尾（防竞态）；打码前找敏感帧、打码后回扫都用它 |
+| `ocr_engine.py` | OCR 引擎工厂（§17）：`make_engine(threads, preferred=None, strict=False)` → `(engine, name)`、`run`；默认 `auto` 可回退 `legacy`，但显式 `OCR_ENGINE=v6small` / `preferred='v6small'` / `strict=True` 在导不到 `rapidocr 3.x` 时**直接抛 RuntimeError 拒绝回退 v4**；须用 OCR venv 的 python 跑 |
+| `ocr_dense.py` | 密集 OCR（§17）：`--src` 扫视频 或 `--frames-dir` 读预抽 JPG（`f_{n:06d}.jpg`）+ `--out-dir --windows "a:b,c:d"`；`--require-v6small` 强制 v6small 禁回退；每帧 `s%05d.json` 含 `"eng"` 字段（已有跳过可续跑）；视频模式默认每 OpenCV 解码器 1 线程防抢核；done 计数收尾（防竞态） |
+| `extract_verify_frames.py` | 单趟多线程 ffmpeg 把 `--windows a:b --step N` 或 `--frames 列表/@文件` 的精确帧号一次抽成 `f_{n:06d}.jpg`（`--q` 默认 2、`--threads` 默认 8，自动核对张数不符不移动半批）；写 `manifest.json`；配 `ocr_dense.py --frames-dir` 大幅提速（2416 张 4K 实测 59s） |
 | `ocr_scan_par.py` | 粗扫（§17）：`--src --out-dir --n-frames N --step 6 --scale 0.75` 抽样 OCR + 静态画面复用（diff <0.15），快速定位敏感文字出现在哪些时段 |
 | `ocr_pick.py` | 单帧 / 抽帧 OCR 抽查（§17）：`--src --frames 4372,4400 --out pick.json [--crop x0,y0,x1,y1]`，打印 text / score / bbox |
-| `render_redaction.py` | 按 `plan/redact_plan.json` 出打码源片（§17）：每框 `drawbox ... t=fill enable='between(n\,f0\,f1)'`（不透明 `0x18181A`），h264_nvenc `-bf 0 -r 30` 音频 copy；`--cpu` 走 libx264；`--filter-out` 存 filter 链 |
-| `verify_redaction.py` | 打码回扫门禁（§17）：读 `redact/ocr_verify/s*.json` + `plan/cut_plan.json` + `--windows "a:b,c:d"` + `--phone-digits` + `--id-strings` → PASS = `missing` 0、PHONE / ID 命中 0、同行合框（间隙 ≤80px）0；ANY_DIGIT ≥5 位仅 INFO（`--benign` 列无害子串）；exit 0/1 |
+| `render_redaction.py` | 按 `plan/redact_plan.json` 出打码源片（§17）：每框 `drawbox ... t=fill enable='between(n\,f0\,f1)'` 不透明（`--color` 或 `plan.color` 覆盖，白底应用用 `0xFFFFFF`），默认写 filter 文件并用 `-filter_script:v` 传入防命令行超限；h264_nvenc `-bf 0` 音频 copy；`--cpu` 走 libx264 |
+| `verify_redaction.py` | 打码回扫门禁（§17）：既支持手机号 `--phone-digits/--id-strings` + `--plan`，也支持通用 `--target-words`（逗号分隔）/ `--target-regex`（可重复）+ `--windows`（无 plan 时配 `--expected-step` 算 expected）；`--glob`（默认 `s*.json`）、`--expect-eng v6small` 校验 JSON `eng`；PASS = `missing=0` + 各单框与同行合框（去空格匹配）命中全 0 + `ENG_MISMATCH=0`；exit 0/1 |
 | `normalize_phone.py` | 手机素材转工程规格（CFR、竖屏模糊填充） |
 | `measure_piece_loudness.py` | 逐段测响度并给出到 −14 LUFS 的增益 |
 | `qa_loudness.py` | 成片逐段响度验收 |
@@ -1098,7 +1168,8 @@ ffmpeg -i master_nochars.mp4 -framerate 30 -i overlay_story/f%05d.png `
 `retime_para.py` 用让Agent剪视频真实工程回归：`lecture.cues.srt` + `chk/deliver_para.json` 输出与交付 `plan/edited_v3.srt` 逐字节一致（48 条，相似度 0.917，765 个时间戳全用上）；`sync_diag_para.py` 在该片验收：首字−条起点中位 +0.080s（p10..p90 +0.080），条起点−停顿结束中位 −0.01s。`sync_diag.py`（Nano 版诊断，留在工程目录）对照：旧 Nano 重定时 SRT 对 Paraformer 的 dS 中位 −0.120s、p10 −1.135、p90 +0.818、极值 −1.801/+1.342。
 `syllable_map.py` / `whisper_words.py` / `srt_lint.py` / `package_delivery.py` / `resize_covers.py`（2026-12-20 新增）回归：`syllable_map.py` 在红楼梦42-43 源片 `asr/paraformer.json`（含 hello / AI 两段 ASCII 串，2218 ts / 2218 units / 2223 chars，unit 模式）逐字对上 `retime_para.para_chars`（2223 字 0 mismatch），窗口 3390.8–3393.3 得「而且做的很得体啊本来这些钱」；`asr/nano.json`（含 ってね，2069 ts，char 模式）2069 字 0 mismatch；`chk/cut_para_final.json`（1969 ts / 1969 units / 1969 chars）报 `1:1` 模式；合成 ASCII-run 样例的 unit / `1:1` / char 模式都把时间正确落到各字；`srt_lint.py` 在 `edited_v3.srt` 报 1 error（cue 39「。。」）、`edited_v5.srt` 0 error 0 warning（`--strict` 也 PASS），空 / 纯空白 SRT 报「空 SRT」FAIL，合成样例抓出「？。」「！。」与第 2 行行首「，」、末条末行尾随空格报 ERROR、「好的.」报半角 `.` 紧贴汉字 WARN（只 1 error + 1 warning），且不误报「？！」「！？」；`package_delivery.py` 在临时目录跑通（四比例封面映射、原始录屏硬链接 samefile、ffprobe 自动时长标签 0m40s、manifest md5、源=目标时跳过不报 SameFileError、夹里有过期文件 / 过期子目录 / base 层多余项都报错而 `--allow-extra` 放行且不进清单、`--stem` 含 `/`/`:`/首尾空格/结尾点与 `--tag` 含 `|` 都在创建目录前拒绝、缺 raw / 封面在落盘前退出、dur_tag 180.5→3m01s）；`resize_covers.py` 四比例输出 1920×1080 / 1440×1080 / 1080×1920 / 1080×1440 与 320px 缩略图、缺 3:4 跳过并删掉旧的 `cover_34.png` 及缩略图；两脚本合计 32 项检查全 PASS；`whisper_words.py` 在 GPU 上自动预载 DLL 输出词级时间，48 kHz wav、坏 clips 行、越界区间都在加载模型前报错退出；4.3.1 音频-only 两遍 AAC 预演与「成片 → alimiter 限幅 mp4」链抽出的 16k wav md5 一致（40 s 样本）。
 `vfr_sync_check.py` / `real_frame_covers.py`（2026-12-25 新增）用拓竹 A1 开箱真实工程回归：`vfr_sync_check.py pts` 在 A 段（12077 帧 / 402.5 s，90 kHz tick）报 64.2% 恰 3000 tick、k=7281→7282 长帧 4401 tick（48.9 ms）、k 7298–10377 节奏段 3079 帧 2998.30 tick（30.017 fps）dev +10.6→−47.6 ms、k 10407–11656 回到 3000 tick 但 dev 钉在 −38～−41 ms、k 11669→11670 长帧 4440 tick（49.3 ms）、最大偏差 55.04 ms @ t=344.24 s、index-identity 3369/12077 槽取错帧（最多 1.65 帧）→ DRIFT；B（24188 帧）/ C（35804 帧）最大偏差 10.06 / 10.02 ms、0 槽取错 → OK；`frames` 对交付 v7 mp4 跑 22 段 66 点：64 OK + 2 TIE（b_screen_on k=137、c_mid4 k=109 两处静态画面 MAD 打平）+ 0 MISMATCH → PASS（a_heavy k=88/547/1006 `active=10424/10883/11342 near=+0(−7.7/−7.8/−6.2 ms) best=+0`；旧 v6 同三点 `best −1`），`audio` 1× 段 +0.90 ms（A/C）/ +0.50 ms（B）、r 0.39–0.92，与旧工程脚本逐段一致。`real_frame_covers.py` 用 `covers/final_frames/f6390,f7419,f780.png` 重出 169/43/916/34 四张交付封面和 320px 缩略图，md5 与交付件逐字节一致（03331757…/608d39ab…/c460ba56…/8f8627a0…）。`render_split.py` / `render_cut.py` / `render_pieces.py` 加 `-bf 0` 后 py_compile 通过（真实渲染未重跑）。
-`ocr_engine.py` / `ocr_dense.py` / `ocr_scan_par.py` / `ocr_pick.py` / `render_redaction.py` / `verify_redaction.py`（2026-12-28 新增，§17）用投诉工信部退 120 块真实工程回归：`ocr_engine.make_engine` 在 `调研/venv_ocr` python 下返回 `v6small`、系统 python 下返回 `legacy`；`verify_redaction.py --dir 调研/results/ocr_verify_v6small --plan plan/cut_plan.json --windows "4372:4548,6082:6523" --phone-digits "182,1576" --id-strings "2649182,649182,49182" --benign "备案号,ICP,10086,2026,Copyright"` 复现 `files=401 kept_covered=398 expected=398 missing=0 PHONE_HITS=0 ID_HITS=0 MERGED_HITS=0 ANY_DIGIT_OTHER=120` → PASS（旧栈 `redact/ocr_verify` 同命令 ANY_DIGIT_OTHER=1、PASS）；`render_redaction.py --cpu` 在 30 帧 320×240 合成片（`color` 白底 + 1 框 f5..f10 `[10,10,50,50]`）出片：f4/f11 全白 255、f5/f10 框内 24.3（≈`0x18181A`）框外 255（1080p 源未重渲）；`ocr_dense.py` 主循环修复后 `--chunk 1` 2 任务 2 帧均出（旧版只出 1 帧 / 单任务死锁）。
+`retime_para.py` / `sync_diag_para.py` / `map_srt_through_plan.py` / `check_keep_coverage.py` / `tighten_energy.py` / `cut_nonspeech_by_subs.py` 及 OCR 5 脚本（2027-01-02 升级）在 11–12 月名句总结片真实工程做了 **20 项正反例回归全 PASS**：把当时里根后晚 0.75～1.33s 的坏字幕对原 v3 音频跑 `sync_diag_para --ctc-json --gate` 正确判 FAIL（`late_ctc=38`、`neg_windows=7`，抓出 `mind who...` −0.66s），修好后的字幕 PASS（`late_ctc=2`、`neg_windows=0`）；旧无 `--gate` 模式仍 exit 0 且 CSV 236 行不变；`retime_para` 局部窗口与 `--local-window 0` 全局两模式均零重叠且非标点文本零变化（注：默认改局部窗口后，12-16 旧「逐字节一致」复现需显式 `--local-window 0`）；`map_srt_through_plan` 自映射误差 0.00000s 且拒绝超集；`check_keep_coverage` 同时间轴恒等 PASS、删掉 4/5 段后抓出丢 token FAIL、超集分段 FAIL；`tighten_energy` 在 −35dB 下按实测 `p20=-33.5dB` 正确发底噪 WARNING；`cut_nonspeech_by_subs --tighten` 端到端输出过 `srt_lint` 与 `check_keep_coverage` 且残余 ≥0.4s 停顿 = 0；系统 Python 下 `OCR_ENGINE=v6small` 正确抛错拒绝回退 legacy；`extract_verify_frames` + `ocr_dense --frames-dir --require-v6small` 出 `eng=v6small`；`verify_redaction` 老拆框手机号命中/干净 PASS（0/1/1），新 `--target-words "黎君婷"` 抓中「黎君」「婷」同行拆框（`TARGET_MERGED_HITS=1`）与 `--expect-eng` 不符 FAIL、干净 PASS；`render_redaction --cpu --color 0xFFFFFF` 框内像素实测全白。
+`ocr_engine.py` / `ocr_dense.py` / `ocr_scan_par.py` / `ocr_pick.py` / `render_redaction.py` / `verify_redaction.py`（2026-12-28 新增，§17）用投诉工信部退 120 块真实工程回归：`ocr_engine.make_engine` 在 `调研/venv_ocr` python 下返回 `v6small`、在 `OCR_ENGINE=auto` 系统 python 下返回 `legacy`（显式 `v6small` 现改为报错拒绝回退）；`verify_redaction.py --dir 调研/results/ocr_verify_v6small --plan plan/cut_plan.json --windows "4372:4548,6082:6523" --phone-digits "182,1576" --id-strings "2649182,649182,49182" --benign "备案号,ICP,10086,2026,Copyright"` 复现 `files=401 kept_covered=398 expected=398 missing=0 PHONE_HITS=0 ID_HITS=0 MERGED_HITS=0 ANY_DIGIT_OTHER=120` → PASS（旧栈 `redact/ocr_verify` 同命令 ANY_DIGIT_OTHER=1、PASS）；`render_redaction.py --cpu` 在 30 帧 320×240 合成片（`color` 白底 + 1 框 f5..f10 `[10,10,50,50]`）出片：f4/f11 全白 255、f5/f10 框内 24.3（≈`0x18181A`）框外 255（1080p 源未重渲）；`ocr_dense.py` 主循环修复后 `--chunk 1` 2 任务 2 帧均出（旧版只出 1 帧 / 单任务死锁）。
 
 ## 交付目录
 
@@ -1134,7 +1205,7 @@ python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --s
 - [ ] 词级审计的可疑词已归零，或已全部加回（第 4.1 步）
 - [ ] 校对稿已过 raw→patched 差分门禁（3.2）：`raw_patched_diff_gate.py` 列出的差异逐条有结论，无未解释的 ≥2 字删除
 - [ ] `edited.srt` 条数 = 保留句数，无丢句
-- [ ] 字幕空白已统计（`sub_gap_stats.py`）：有语音空白接近 0，长空档都有解释
+- [ ] 声音停顿已按音轨实测（50ms RMS，阈值高于本片底噪）：≥0.4s 安静停顿为 0；`sub_gap_stats.py` 只作字幕显示辅助、不当声音停顿证明（4.2.6）
 - [ ] 成片与源片音画映射漂移 ≤1 个采样点（`qa_cut_drift.py`）；`alimiter` 带 `latency=1`（默认 false 会滞后 +5 ms）
 - [ ] **VFR 手机/相机源片（或用户报音画不同步）**：`vfr_sync_check.py pts --raw` 量过 PTS 漂移；CFR 用 `-vf fps=30` 按时间戳重采样（不是帧序号）；成片 `frames` 全 OK、`audio` 1× 段 |shift| ≤ 2 ms；`has_b_frames=0`、首包 pts=dts、视频 elst media_time=0（§5.1、§6.4）；重建过视频/音频链后 ebur128 TP 已重测
 - [ ] **素材朝向已核对（§1，用户定「所有都是正对观看者」）**：每段原始素材用 `-noautorotate` 存储帧验过自然正向（手臂/身体朝向 + 多个印刷文字 + 多段同向 + 全时间线扫描）；rotation 元数据只作参考；原生横屏用满幅、无侧倒 / 竖窗 / 模糊底；成片抽帧（含用户截图时刻）目检每段画面正对观众
@@ -1143,13 +1214,13 @@ python scripts/package_delivery.py --base "$env:USERPROFILE\Videos\<片名>" --s
 - [ ] 定稿 SRT 已过 `srt_lint.py`：0 error（3.2）
 - [ ] **成片复听门禁 PASS（4.3，零白名单）**：`cut_asr_timeline_check.py` exit 0——文本缺失 0（少 1 个字也 FAIL）、未覆盖 ASR 字 0、空隙语音 0；词序对调单列；对上传夹最终 SRT 复跑同样 PASS
 - [ ] 门禁预演（4.3.1）做过：烧前用最终音频链（含两遍 AAC + `alimiter latency=1`）预演 Nano 并 PASS；烧后成片 16k wav md5 与预演一致（或已对成片重跑 Nano）；insert 字已按 4.3.2 裁决并留证据
-- [ ] **字幕同步验收（4.2.6）**：`sync_diag_para.py` 跑过——首字−条起点中位 ≈ +0.08s（p10/p90 贴近中位）、条起点−停顿结束中位 ≈ 0；重定时用的是 `retime_para.py`（Paraformer 时间）而不是 Nano 时间
+- [ ] **字幕同步与反向保留验收（4.2.6/4.3）**：`sync_diag_para.py --ctc-json <同音频短窗 Nano CTC> --gate` PASS（独立判据 `late_ctc` / `neg_windows` / `compressed` 均达标，不只信 retime 同源自证的 `+0.080s`）；紧剪后 `check_keep_coverage.py` PASS（无超集源槽位、无语音 token 被删丢）；语言时长无压缩句，`srt_lint` 0 error
 - [ ] 只改字幕重烧后：成片 16k 音轨 md5 与上一版一致（复用 `cut_nano.json`）或已重跑 Nano；音轨 md5 记进剪辑报告
 - [ ] 首帧/尾帧不黑、字幕居中且不挡关键 UI
 - [ ] **口播/片中提到的链接已做成片尾链接卡（§16）**：链接地址（逐字抄自源片）+ 二维码 + 怎么用 1–3 步；二维码从成片帧（4K 与 1080p）回读通过；成片时长已含卡片段，时长标签 / 会话标题 / 上传信息 / 报告已随之更新
-- [ ] **隐私打码（用户要求时，§17）**：遮挡做在源片阶段（`src_redacted.mp4`，整幅不透明 `t=fill`，残字 / 滑动 / 过渡帧留整条版式余量）；打码后全帧 OCR 回扫（OCR venv，done 行 `eng=v6small`）过 `verify_redaction.py`：`missing=0`、`PHONE_HITS=0`、`ID_HITS=0`、`MERGED_HITS=0`，`ANY_DIGIT_OTHER` 逐条看过；报告留 `redact/verify_report.txt`；成片敏感时段抽帧目检黑块盖住整行；VLM 不作门禁
+- [ ] **隐私打码（用户要求时，§17）**：遮挡在源片/源帧槽位阶段以不透明 `t=fill`（颜色随背景色，白底用 `0xFFFFFF`）整条版式带覆盖、留残字/滑动余量、分块重叠 >800px；打码后像素 OCR 回扫（预抽 JPG 更快，OCR venv 且 `engine=v6small`）过 `verify_redaction.py`：`missing=0`、目标命中（手机号或 `--target-words`）单框与同行合框全 0、`--expect-eng v6small` 无错配；报告留工程；敏感时段抽帧目检盖住整行；VLM 不作门禁；用户定稿前打码 plan/filter/分段 JSON 已保留可重建
 - [ ] 补拍清单是按"真机展示"判的，不是按文字裁切
-- [ ] 紧剪成片残余空档：−35dB 下 **≥0.4s 为 0**（≥0.3s 允许几处，最长 ≤0.35s）
+- [ ] 紧剪成片残余声音空档：在本片底噪之上阈值（底噪高时 −32/−31dB，底噪低时 −35dB）下 **≥0.4s 为 0**（≥0.3s 允许零星几处、最长 ≤0.35s）；用户试听过的打字声/句间停顿已按其时间点核对
 - [ ] 加回菜单按最终时间轴重算，每轮被删区间有 `round` 标记
 - [ ] 三比例封面已出（16:9 / 4:3 / 9:16）；投抖音主页另出 3:4（1080×1440），320px 缩略图下主标题可读；AI 图内文字逐字放大验过
 - [ ] 视频标题与各章节标题已经用户确认（先拟候选 → 用户选定后才烧章节条、出封面、定成片名，§11/§15）

@@ -14,6 +14,7 @@ importable (e.g. plain system python), we fall back to legacy rapidocr_onnxrunti
 Override with env OCR_ENGINE=v6small|legacy.
 """
 import os
+import sys
 
 import numpy as np
 
@@ -33,15 +34,28 @@ def engine_name(preferred=None):
         return "legacy"
 
 
-def make_engine(threads=2, preferred=None):
-    """Return (engine, name). name is 'v6small' or 'legacy'."""
+def make_engine(threads=2, preferred=None, strict=False):
+    """Return (engine, name). name is 'v6small' or 'legacy'.
+
+    Strict rule (2027-01-02 lesson): when caller explicitly requests v6small (OCR_ENGINE=v6small,
+    preferred='v6small'/'strict-v6small', or strict=True), NEVER silently fall back to legacy PP-OCRv4
+    (spawn workers running under system python did exactly that and produced v4 results unnoticed).
+    Only OCR_ENGINE=auto (default when nothing requested) may fall back.
+    """
+    want_raw = (preferred or os.environ.get(ENGINE_ENV, "auto")).lower()
+    explicit_v6 = strict or want_raw in ("v6small", "rapidocr3", "rapidocr", "strict-v6small")
     name = engine_name(preferred)
-    if name == "v6small":
+    if name == "v6small" or explicit_v6:
         try:
             from rapidocr import RapidOCR
             from rapidocr.utils.typings import LangDet, LangRec, ModelType, OCRVersion
-        except Exception:
-            name = "legacy"
+        except Exception as e:
+            if explicit_v6:
+                raise RuntimeError(
+                    "PP-OCRv6 small (rapidocr 3.x) is NOT importable in this Python (%s); "
+                    "refusing legacy PP-OCRv4 fallback because v6small was explicitly requested. "
+                    "Run with the OCR venv python." % sys.executable
+                ) from e
         else:
             eng = RapidOCR(params={
                 "Global.log_level": "warning",

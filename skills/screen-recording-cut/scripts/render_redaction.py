@@ -29,9 +29,11 @@ def main():
     ap.add_argument("--cq", default="16")
     ap.add_argument("--maxrate", default="30M")
     ap.add_argument("--cpu", action="store_true", help="libx264 instead of h264_nvenc")
+    ap.add_argument("--color", default=None,
+                    help="override plan color (opaque hex like 0xFFFFFF for white apps like Obsidian, 0x18181A for dark); always t=fill")
     a = ap.parse_args()
     plan = json.load(open(a.plan, encoding="utf-8"))
-    color = plan.get("color", "0x18181A")
+    color = a.color or plan.get("color", "0x18181A")
     fl = []
     for b in plan["boxes"]:
         x0, y0, x1, y1 = b["rect"]
@@ -47,13 +49,18 @@ def main():
         venc = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", a.cq, "-b:v", "0",
                 "-maxrate", a.maxrate, "-bufsize", "60M"]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning", "-stats",
-           "-i", a.src, "-map", "0:v:0", "-map", "0:a:0?",
-           "-vf", vf] + venc + ["-bf", "0", "-r", str(a.fps),
-                                "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", a.out]
+           "-i", a.src, "-map", "0:v:0", "-map", "0:a:0?"]
     print("filter chain: %d drawbox ops, len=%d" % (len(fl), len(vf)))
     if a.filter_out:
         os.makedirs(os.path.dirname(os.path.abspath(a.filter_out)), exist_ok=True)
         open(a.filter_out, "w", encoding="utf-8").write(vf)
+    # Long chains exceed Windows command-line limits and NVDEC select bugs -> always use filter_script file for safety
+    fpath = a.filter_out or os.path.join(os.path.dirname(os.path.abspath(a.log or a.out)) or ".", "redact_filter.txt")
+    if not os.path.isfile(fpath):
+        os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
+        open(fpath, "w", encoding="utf-8").write(vf)
+    cmd += ["-filter_script:v", fpath] + venc + ["-bf", "0", "-r", str(a.fps),
+                                                 "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", a.out]
     if a.log:
         os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
     t0 = time.time()

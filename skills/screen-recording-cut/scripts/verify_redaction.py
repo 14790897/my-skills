@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """Post-redaction OCR gate (§17): read the OCR results of the REDACTED video frames (re-OCR'd
-after redaction, never derived from the plan) and assert zero sensitive hits on every kept
-frame of the sensitive windows.
+after redaction, never derived from the plan) and assert zero sensitive hits.
 
-usage:
-  python scripts/verify_redaction.py --dir redact/ocr_verify --plan plan/cut_plan.json ^
-    --windows "4372:4548,6082:6523" --phone-digits "182,1576" ^
-    --id-strings "2649182,649182,49182" --out redact/verify_report.txt
+Two usage modes (can be combined):
+  1) Phone / ID mode (backward compatible):
+     python scripts/verify_redaction.py --dir redact/ocr_verify --plan plan/cut_plan.json ^
+       --windows "4372:4548,6082:6523" --phone-digits "182,1576" --id-strings "2649182,649182,49182"
+  2) Arbitrary keyword / regex mode (names, sensitive phrases, mapping sentences...):
+     python scripts/verify_redaction.py --dir redact/ocr_verify --windows "0:29807" --expected-step 15 ^
+       --target-words "张三,映射" --target-regex "黎.{0,2}婷" --expect-eng v6small --glob "s*.json"
 
-PASS (exit 0) = missing==0 and PHONE_HITS==0 and ID_HITS==0 and merged-line hits==0.
-ANY_DIGIT_OTHER is INFO only (status bar / ICP / 10086 / timestamps ...): read those lines;
-never round the gate down to "no hits" without looking.
---dir holds s%05d.json written by ocr_dense.py on src_redacted.mp4:
-  {"frame": f, "t": .., "items": [{"text":.., "score":.., "box":[x,y]*4}]}
---windows = windows where sensitive content may appear (a:b, a inclusive, b exclusive).
---plan    = cut plan ("segments":[{"f0":..,"f1":..}]) -> kept source frames.
+PASS (exit 0) = missing==0 and PHONE_HITS==0 and ID_HITS==0 and MERGED_HITS==0
+                and TARGET_HITS==0 and TARGET_MERGED_HITS==0 and ENG_MISMATCH==0.
+Built-in same-line merging (center dy <=0.6*h, gap <= merge-gap) is applied to ALL target words/regexes
+and tested with whitespace removed too, so Chinese keywords split across two boxes still get caught.
 """
 import argparse
 import glob
@@ -45,9 +44,27 @@ def build_patterns(a):
     return phone, ids
 
 
-def merged_lines(items, gap):
-    """Join boxes on the same text line (|center dy| <= 0.6*line height, horizontal gap <= gap px)
-    so a number split across boxes ("182" / "****" / "1576") is still tested as one string."""
+def build_targets(a):
+    words = [re.sub(r"\s+", "", w) for w in a.target_words.split(",") if w.strip()]
+    words = [w for w in words if w]
+    rxs = [re.compile(p) for p in a.target_regex]
+    return words, rxs
+
+
+def match_target(text, words, rxs):
+    nt = re.sub(r"\s+", "", text)
+    tags = []
+    for w in words:
+        if w in nt:
+            tags.append("word:" + w)
+    for r in rxs:
+        if r.search(text) or r.search(nt):
+            tags.append("rx:" + r.pattern)
+    return tags
+
+
+def merged_lines(items, gap, include_single=False):
+    """Join boxes on the same text line (|center dy| <= 0.6*line height, horizontal gap <= gap px)."""
     its = []
     for it in items:
         x0, y0, x1, y1 = bbox(it["box"])
@@ -76,7 +93,7 @@ def merged_lines(items, gap):
                     line.append((a0, a1, tt))
                     used[k] = True
                     changed = True
-        if len(line) > 1:
+        if len(line) > 1 or include_single:
             line.sort()
             out.append(" ".join(q[2] for q in line))
     return out
@@ -85,40 +102,71 @@ def merged_lines(items, gap):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="redact/ocr_verify")
-    ap.add_argument("--plan", default="plan/cut_plan.json")
+    ap.add_argument("--plan", default="plan/cut_plan.json",
+                    help="cut plan JSON (segments f0/f1); pass '' or non-existent path to derive expected frames from --windows + --expected-step")
     ap.add_argument("--windows", required=True,
-                    help="sensitive windows a:b,c:d (source frame idx, a inclusive, b exclusive)")
+                    help="sensitive windows a:b,c:d (frame idx, a inclusive, b exclusive)")
     ap.add_argument("--phone-digits", default="",
                     help="comma separated literal digit runs that must never appear (e.g. 182,1576)")
     ap.add_argument("--id-strings", default="",
                     help="comma separated literal ID digit runs (e.g. 2649182,649182,49182)")
+    ap.add_argument("--target-words", default="",
+                    help="comma separated literal keywords (names / phrases) that must have 0 hits (also checked merged, whitespace-stripped)")
+    ap.add_argument("--target-regex", action="append", default=[],
+                    help="regex pattern that must have 0 hits (repeatable)")
+    ap.add_argument("--glob", default="s*.json", help="JSON filename glob inside --dir (default s*.json; use 'f_*.json' for f_000123.json)")
+    ap.add_argument("--expected-step", type=int, default=1,
+                    help="frame step for expected coverage when --plan is empty/unavailable (e.g. 15 for 2fps on 30fps)")
+    ap.add_argument("--expect-eng", default="",
+                    help="expected engine name in JSON 'eng' field (e.g. v6small); JSONs with a mismatched eng fail")
     ap.add_argument("--benign", default="备案号,ICP,Copyright",
                     help="substrings that make a 5+ digit item benign for the INFO count")
     ap.add_argument("--merge-gap", type=float, default=80.0)
     ap.add_argument("--out", default="redact/verify_report.txt")
     a = ap.parse_args()
     phone, ids = build_patterns(a)
+    t_words, t_rxs = build_targets(a)
     benign = [x.strip() for x in a.benign.split(",") if x.strip()]
     anyd = re.compile(r"\d{5,}")
     wins = []
     for part in a.windows.split(","):
         s, e = part.split(":")
         wins.append((int(s), int(e)))
-    plan = json.load(open(a.plan, encoding="utf-8"))
+
     kept = set()
-    for s in plan["segments"]:
-        kept.update(range(s["f0"], s["f1"]))
-    files = sorted(glob.glob(os.path.join(a.dir, "s*.json")))
+    use_plan = bool(a.plan) and os.path.isfile(a.plan)
+    if use_plan:
+        plan = json.load(open(a.plan, encoding="utf-8"))
+        for s in plan["segments"]:
+            kept.update(range(s["f0"], s["f1"]))
+        exp = [f for f in sorted(kept) if any(s <= f < e for s, e in wins)]
+    else:
+        exp_set = set()
+        for s, e in wins:
+            exp_set.update(range(s, e, max(1, a.expected_step)))
+        exp = sorted(exp_set)
+        kept = set(exp)
+
+    files = sorted(glob.glob(os.path.join(a.dir, a.glob)))
     lines = []
     n_phone = n_id = n_dig = n_merge = 0
+    n_target = n_tmerge = n_eng_bad = 0
     covered = {}
     for fp in files:
         j = json.load(open(fp, encoding="utf-8"))
-        f = j["frame"]
-        if f not in kept:
+        f = j.get("frame", j.get("n"))
+        if f is None:
+            continue
+        if not any(s <= f < e for s, e in wins):
+            continue
+        if use_plan and f not in kept:
             continue
         covered[f] = 0
-        for it in j["items"]:
+        if a.expect_eng and "eng" in j and j["eng"] != a.expect_eng:
+            n_eng_bad += 1
+            lines.append("ENG MISMATCH f%05d got=%s expected=%s" % (f, j.get("eng"), a.expect_eng))
+        items = j.get("items", [])
+        for it in items:
             t = it["text"]
             tags = [n for n, rx in phone if rx.search(t)]
             itags = [n for n, rx in ids if rx.search(t)]
@@ -128,10 +176,14 @@ def main():
             if itags:
                 n_id += 1
                 lines.append("ID HIT f%05d %r %s %s" % (f, t, itags, bbox(it["box"])))
+            ttags = match_target(t, t_words, t_rxs)
+            if ttags:
+                n_target += 1
+                lines.append("TARGET HIT f%05d %r %s %s" % (f, t, ttags, bbox(it["box"])))
             if anyd.search(t) and not any(b in t for b in benign):
                 n_dig += 1
                 lines.append("ANY-DIGIT f%05d %r %s" % (f, t, bbox(it["box"])))
-        for ln in merged_lines(j["items"], a.merge_gap):
+        for ln in merged_lines(items, a.merge_gap):
             m_tags = [n for n, rx in phone if rx.search(ln)]
             m_itags = [n for n, rx in ids if rx.search(ln)]
             if m_tags:
@@ -140,15 +192,23 @@ def main():
             if m_itags:
                 n_merge += 1
                 lines.append("MERGED ID HIT f%05d %r %s" % (f, ln, m_itags))
-    exp = [f for f in sorted(kept) if any(s <= f < e for s, e in wins)]
+        if t_words or t_rxs:
+            for ln in merged_lines(items, a.merge_gap, include_single=True):
+                m_ttags = match_target(ln, t_words, t_rxs)
+                if m_ttags:
+                    n_tmerge += 1
+                    lines.append("MERGED TARGET HIT f%05d %r %s" % (f, ln, m_ttags))
+                    break  # one hit line per frame per merged pass is enough for counting diagnostics; still exact zero-check
+
     missing = [f for f in exp if f not in covered]
     hdr = [
         "files=%d kept_covered=%d expected=%d missing=%d" % (len(files), len(covered), len(exp), len(missing)),
         "PHONE_HITS=%d ID_HITS=%d MERGED_HITS=%d ANY_DIGIT_OTHER=%d (INFO only: status bar / ICP / 10086 etc.)"
         % (n_phone, n_id, n_merge, n_dig),
+        "TARGET_HITS=%d TARGET_MERGED_HITS=%d ENG_MISMATCH=%d" % (n_target, n_tmerge, n_eng_bad),
     ]
     if missing:
-        hdr.append("MISSING: %s" % missing[:50])
+        hdr.append("MISSING (first 50): %s" % missing[:50])
     for h in hdr:
         print(h)
     for l in lines[:60]:
@@ -156,7 +216,7 @@ def main():
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         open(a.out, "w", encoding="utf-8").write("\n".join(hdr + lines) + "\n")
-    ok = (n_phone == 0 and n_id == 0 and n_merge == 0 and not missing)
+    ok = (n_phone == 0 and n_id == 0 and n_merge == 0 and n_target == 0 and n_tmerge == 0 and n_eng_bad == 0 and not missing)
     print("VERIFY", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

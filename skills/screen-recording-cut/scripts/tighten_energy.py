@@ -67,6 +67,26 @@ def subtract(base, holes):
     return out
 
 
+def noise_floor_percentiles(wav_path, win=0.05):
+    w = wave.open(wav_path, "rb")
+    sr = w.getframerate()
+    ch = w.getnchannels()
+    data = array.array("h")
+    data.frombytes(w.readframes(w.getnframes()))
+    w.close()
+    step = int(sr * win) * ch
+    dbs = []
+    for i in range(0, len(data) - step + 1, step):
+        seg = data[i:i + step]
+        rms = (sum(x * x for x in seg) / len(seg)) ** 0.5
+        import math
+        dbs.append(20.0 * math.log10(rms / 32768.0 + 1e-12))
+    dbs.sort()
+    n = len(dbs)
+    q = lambda p: dbs[min(n - 1, int(n * p))] if n else -60.0
+    return q(0.1), q(0.2), q(0.3)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True)
@@ -87,6 +107,10 @@ def main():
         acc += b - x
 
     runs, wav_total = low_energy_runs(a.wav, 0.05, a.thr_db, a.min_len)
+    p10, p20, p30 = noise_floor_percentiles(a.wav, 0.05)
+    print("noise floor 50ms RMS percentiles: p10=%.1f p20=%.1f p30=%.1f dB (choose --thr-db above noise floor, below speech)" % (p10, p20, p30))
+    if a.thr_db < p20 - 0.5:
+        print("WARNING: --thr-db=%.1f is at/below estimated room-noise floor (p20=%.1f dB) -> pauses sitting at room tone will NOT be cut! Raise --thr-db above floor (e.g. floor+2dB), with --pad 0.10~0.12." % (a.thr_db, p20))
     print("low-energy runs %d, total %.1fs" % (len(runs), sum(b - a2 for a2, b in runs)))
     print("wav total %.2fs, plan total %.2fs" % (wav_total, old_total))
 
